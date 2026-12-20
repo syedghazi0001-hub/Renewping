@@ -223,7 +223,7 @@
           <span id="topbar-company">RenewPing</span>
         </div>
         <div class="topbar-right">
-          <button class="btn btn-secondary btn-sm" id="ics-btn" title="Sync to Google/Outlook Calendar">.ics Sync</button>
+          <button class="btn btn-secondary btn-sm hide-mobile" id="ics-btn" title="Sync to Google/Outlook Calendar">.ics Sync</button>
           <button class="btn btn-secondary btn-sm" id="bulk-btn">Import CSV</button>
           <button class="btn-icon" id="bell-btn" aria-label="Alerts">
             <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg>
@@ -284,29 +284,32 @@
         </section>
 
         <section class="panel" style="margin-bottom:16px;">
-          <div class="panel-head-row">
-            <h3 style="font-size:15px;font-weight:700;margin:0;">Action Required <span id="dash-count-badge" class="badge badge-gray" style="margin-left:6px;">0</span></h3>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <select id="dash-status-filter" class="search-input" style="min-width:130px;padding:6px 10px;">
+          <div class="panel-head-row dash-ar-head">
+            <div class="dash-ar-title-row">
+              <h3 style="font-size:15px;font-weight:700;margin:0;white-space:nowrap;">Action Required <span id="dash-count-badge" class="badge badge-gray" style="margin-left:5px;">0</span></h3>
+              <button class="btn btn-secondary btn-sm dash-all-btn-mobile" data-action="see-all" type="button">All Docs</button>
+            </div>
+            <div class="dash-filter-strip">
+              <select id="dash-status-filter" class="search-input dash-sel">
                 <option value="urgent" selected>Expired &amp; ≤30d</option>
                 <option value="all">All Status</option>
-                <option value="expired">Expired Only</option>
-                <option value="soon">≤ 30 Days</option>
+                <option value="expired">Expired</option>
+                <option value="soon">≤ 30d</option>
                 <option value="safe">Safe</option>
               </select>
-              <select id="dash-type-filter" class="search-input" style="min-width:112px;padding:6px 10px;">
+              <select id="dash-type-filter" class="search-input dash-sel">
                 <option value="all">All Types</option>
                 <option value="vendor">Vendors</option>
                 <option value="staff">Staff</option>
                 <option value="general">General</option>
               </select>
-              <select id="dash-limit-filter" class="search-input" style="min-width:100px;padding:6px 10px;">
+              <select id="dash-limit-filter" class="search-input dash-sel">
                 <option value="5" selected>Top 5</option>
                 <option value="10">Top 10</option>
                 <option value="25">Top 25</option>
-                <option value="all">Show All</option>
+                <option value="all">All</option>
               </select>
-              <button class="btn btn-secondary btn-sm" id="dash-see-all-btn" type="button">All Docs</button>
+              <button class="btn btn-secondary btn-sm dash-all-btn-desktop" id="dash-see-all-btn" type="button">All Docs</button>
             </div>
           </div>
           <div class="list-head-row">
@@ -321,7 +324,7 @@
         </section>
 
         <section class="panel">
-          <div class="panel-head-row">
+          <div class="panel-head-row panel-head-inline">
             <h3 style="font-size:15px;font-weight:700;margin:0;">Pending Approvals</h3>
             <button class="btn btn-secondary btn-sm" data-action="goto-approvals" type="button">Queue</button>
           </div>

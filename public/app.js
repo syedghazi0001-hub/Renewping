@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.4.1';
+  const APP_VERSION = '6.5.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -2928,17 +2928,19 @@
   }
 
   $('update-refresh-btn')?.addEventListener('click', () => window.location.reload());
-  document.addEventListener('visibilitychange', async () => {
-    if (document.hidden || STATE.mode !== 'cloudflare-d1') return;
-    if (Date.now() - lastVersionCheck < 300000) return;
+  async function checkAppUpdate(force = false) {
+    if (STATE.mode !== 'cloudflare-d1') return;
+    if (!force && Date.now() - lastVersionCheck < 30000) return;
     lastVersionCheck = Date.now();
     try {
-      const h = await fetch('/api/health', { cache: 'no-store' }).then((r) => r.json());
+      const h = await fetch('/api/health?_t=' + Date.now(), { cache: 'no-store' }).then((r) => r.json());
       if (h.ok && h.version && h.version !== APP_VERSION) {
         $('update-banner')?.classList.remove('hidden');
       }
     } catch {}
-  });
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAppUpdate(false); });
+  setInterval(() => { if (!document.hidden) checkAppUpdate(true); }, 120000);
 
   boot();
 

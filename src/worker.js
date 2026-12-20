@@ -441,7 +441,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.4.1' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.5.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -706,7 +706,10 @@ async function handleApi(request, env, path, segments) {
   if (path === '/auth/logout' && method === 'POST') {
     const token = getBearer(request);
     if (token) await env.DB.prepare(`DELETE FROM sessions WHERE token = ?`).bind(token).run();
-    return json({ ok: true }, 200, { 'Set-Cookie': 'rp_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0' });
+    const h = new Headers({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    h.append('Set-Cookie', 'rp_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+    h.append('Set-Cookie', 'rp_trusted_dev=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: h });
   }
 
   // ── PUBLIC MAGIC LINK (SUBMISSION GOES TO APPROVAL QUEUE!) ──

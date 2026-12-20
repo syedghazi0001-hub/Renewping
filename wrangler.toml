@@ -1,0 +1,22 @@
+name = "renewping"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+# Static frontend (HTML/CSS/JS/PWA) served inside the SAME Worker
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+# Daily automated expiry reminders inside the SAME Worker (08:00 UTC = 1:00 PM PKT)
+[triggers]
+crons = ["0 8 * * *"]
+
+# Optional: Bind your D1 database in Cloudflare Dashboard -> Settings -> Bindings:
+# Variable name: DB
+# Database: renewping-db
+# (Or uncomment below after creating via CLI)
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "renewping-db"
+# database_id = "YOUR_D1_DATABASE_ID"

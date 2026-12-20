@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RenewPing — Expiry & Document Tracker</title>
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- ───── PUBLIC MAGIC UPLOAD VIEW (?upload=TOKEN) ───── -->
+  <div id="magic-view" class="center-screen hidden">
+    <div class="auth-card">
+      <div class="brand-row"><span class="brand-mark">R</span> RenewPing</div>
+      <h1 class="auth-title" id="magic-item-title">Renew Document</h1>
+      <p class="auth-sub" id="magic-item-sub">Upload your updated certificate — no login required.</p>
+
+      <div class="dropzone" id="magic-dropzone">
+        <strong>Drop updated PDF or Image</strong>
+        <span>Free browser OCR auto-detects expiry date</span>
+        <input type="file" id="magic-file-input" accept="image/*,.pdf" hidden />
+      </div>
+      <div id="magic-ocr-status" class="ocr-status hidden"></div>
+
+      <form id="magic-form">
+        <div class="field">
+          <label>Your Name / Vendor</label>
+          <input type="text" id="magic-uploader" required placeholder="e.g. Ali Khan" />
+        </div>
+        <div class="field">
+          <label>New Expiry Date</label>
+          <input type="date" id="magic-expiry" required />
+        </div>
+        <div class="field">
+          <label>Notes (optional)</label>
+          <input type="text" id="magic-notes" placeholder="Policy # or reference" />
+        </div>
+        <button type="submit" class="btn btn-accent" style="width:100%;">Submit Renewed Document</button>
+      </form>
+      <p style="text-align:center;font-size:12px;color:#64748b;margin-top:18px;">
+        Powered by <strong>RenewPing</strong> — <a href="/" style="text-decoration:underline;">Track your expirations free</a>
+      </p>
+    </div>
+  </div>
+
+  <!-- ───── AUTH VIEW ───── -->
+  <div id="auth-view" class="center-screen">
+    <div class="auth-card">
+      <div class="brand-row"><span class="brand-mark">R</span> RenewPing</div>
+      <h1 class="auth-title">Never miss an expiry.</h1>
+      <p class="auth-sub">Licenses, insurance, permits, domains & contracts — tracked in one calm workspace.</p>
+
+      <div class="tabs">
+        <button type="button" class="tab-btn active" id="tab-login">Sign In</button>
+        <button type="button" class="tab-btn" id="tab-signup">Create Free Account</button>
+      </div>
+
+      <form id="login-form">
+        <div class="field">
+          <label>Work Email</label>
+          <input type="email" id="login-email" required placeholder="you@company.com" />
+        </div>
+        <div class="field">
+          <label>Password</label>
+          <input type="password" id="login-password" required placeholder="••••••••" />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Sign In</button>
+      </form>
+
+      <form id="signup-form" class="hidden">
+        <div class="field">
+          <label>Company / Workspace Name</label>
+          <input type="text" id="signup-company" required placeholder="e.g. Apex Logistics" />
+        </div>
+        <div class="field">
+          <label>Your Name</label>
+          <input type="text" id="signup-name" required placeholder="Full name" />
+        </div>
+        <div class="field">
+          <label>Work Email</label>
+          <input type="email" id="signup-email" required placeholder="you@company.com" />
+        </div>
+        <div class="field">
+          <label>Password (min 6 chars)</label>
+          <input type="password" id="signup-password" required minlength="6" placeholder="••••••••" />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Start Free (15 Items)</button>
+      </form>
+
+      <button type="button" id="demo-btn" class="btn btn-secondary" style="width:100%;margin-top:10px;">
+        Instant Demo Workspace
+      </button>
+
+      <div style="text-align:center;">
+        <span id="backend-mode-pill" class="mode-pill">Checking backend...</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ───── MAIN APP VIEW ───── -->
+  <div id="app-view" class="hidden">
+    <header class="topbar">
+      <div class="brand-row">
+        <span class="brand-mark">R</span>
+        <span id="topbar-company">RenewPing</span>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Primary">
+        <button class="nav-tab active" data-view="dashboard">Dashboard</button>
+        <button class="nav-tab" data-view="audit">Audit Log</button>
+        <button class="nav-tab" data-view="settings">Settings</button>
+      </nav>
+
+      <div class="topbar-right">
+        <button class="btn btn-secondary btn-sm" id="push-btn" title="Enable WhatsApp-style push alerts">Alerts</button>
+        <button class="btn-icon" id="bell-btn" aria-label="Notifications">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+          <span id="notif-dot" class="dot-badge hidden"></span>
+        </button>
+        <button class="btn btn-primary btn-sm" id="add-item-btn">+ Add Item</button>
+        <button class="btn btn-secondary btn-sm" id="logout-btn">Logout</button>
+      </div>
+    </header>
+
+    <!-- Notification Drawer -->
+    <div id="notif-drawer" class="drawer hidden">
+      <div class="drawer-head">
+        <span>Alerts</span>
+        <button class="btn btn-sm" id="mark-read-btn" style="color:#059669;">Mark all read</button>
+      </div>
+      <div id="notif-list" class="drawer-list"></div>
+    </div>
+
+    <!-- DASHBOARD -->
+    <main class="container" id="view-dashboard">
+      <div class="print-only" style="margin-bottom:18px;">
+        <h2 id="print-title">RenewPing — Compliance Audit Report</h2>
+        <p id="print-date" style="color:#64748b;font-size:13px;"></p>
+      </div>
+
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Expiry Overview</h1>
+          <p class="page-sub" id="plan-sub">Free Plan · 0 / 15 items used</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-secondary btn-sm" id="csv-btn">Export CSV</button>
+          <button class="btn btn-secondary btn-sm" id="pdf-btn">PDF Audit Report</button>
+        </div>
+      </div>
+
+      <section class="kpi-grid">
+        <div class="kpi-card kpi-red">
+          <div class="kpi-label">Expired</div>
+          <div class="kpi-value" id="kpi-expired">0</div>
+          <div class="kpi-foot">Action needed now</div>
+        </div>
+        <div class="kpi-card kpi-yellow">
+          <div class="kpi-label">Expiring ≤ 30 Days</div>
+          <div class="kpi-value" id="kpi-soon">0</div>
+          <div class="kpi-foot">Auto-reminders active</div>
+        </div>
+        <div class="kpi-card kpi-green">
+          <div class="kpi-label">Safe / Valid</div>
+          <div class="kpi-value" id="kpi-safe">0</div>
+          <div class="kpi-foot">More than 30 days left</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Due Next 90 Days</div>
+          <div class="kpi-value" id="kpi-cost">$0</div>
+          <div class="kpi-foot">Estimated renewal spend</div>
+        </div>
+      </section>
+
+      <div class="toolbar">
+        <div class="filter-pills">
+          <button class="pill active" data-filter="all">All</button>
+          <button class="pill" data-filter="expired">Expired</button>
+          <button class="pill" data-filter="soon">≤ 30 Days</button>
+          <button class="pill" data-filter="upcoming">31–60 Days</button>
+          <button class="pill" data-filter="safe">Safe</button>
+        </div>
+        <div class="search-group">
+          <select id="cat-filter" class="search-input" style="min-width:140px;">
+            <option value="all">All Categories</option>
+            <option value="License">License</option>
+            <option value="Insurance">Insurance</option>
+            <option value="Permit">Permit</option>
+            <option value="Contract">Contract</option>
+            <option value="Domain / SSL">Domain / SSL</option>
+            <option value="Certification">Certification</option>
+          </select>
+          <input type="search" id="search-input" class="search-input" placeholder="Search item, owner..." />
+        </div>
+      </div>
+
+      <section class="panel" id="items-list"></section>
+    </main>
+
+    <!-- AUDIT LOG -->
+    <main class="container hidden" id="view-audit">
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Audit Trail</h1>
+          <p class="page-sub">Timestamped record of every upload, update, and reminder.</p>
+        </div>
+      </div>
+      <section class="panel" id="audit-list"></section>
+    </main>
+
+    <!-- SETTINGS -->
+    <main class="container hidden" id="view-settings">
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Workspace Settings</h1>
+          <p class="page-sub">Alerts, reminders, escalation, and plan usage.</p>
+        </div>
+      </div>
+      <div class="settings-grid">
+        <div class="card">
+          <h3>Alert Defaults</h3>
+          <p class="muted">Configure email notifications and reminder schedules.</p>
+          <form id="settings-form">
+            <div class="field">
+              <label>Company Name</label>
+              <input type="text" id="set-company" required />
+            </div>
+            <div class="field">
+              <label>Default Alert Email</label>
+              <input type="email" id="set-email" placeholder="alerts@company.com" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>Reminder Days (comma separated)</label>
+                <input type="text" id="set-days" value="60,30,7,1" />
+              </div>
+              <div class="field">
+                <label>Manager Escalation (days left)</label>
+                <input type="number" id="set-escalation" value="7" min="1" max="60" />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary">Save Settings</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>Plan & Usage</h3>
+          <p class="muted" id="usage-text">Free Plan (15 tracked items included).</p>
+          <div class="progress-bar"><div class="progress-fill" id="usage-fill" style="width:0%"></div></div>
+          <p style="font-size:12.5px;color:#64748b;margin-bottom:16px;" id="usage-count">0 / 15 items</p>
+          <button type="button" class="btn btn-accent" id="install-pwa-btn" style="width:100%;margin-bottom:8px;">Install as Desktop / Mobile App</button>
+          <button type="button" class="btn btn-secondary" id="test-notif-btn" style="width:100%;">Send Test Push Alert</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ───── ADD / EDIT ITEM MODAL ───── -->
+  <div id="item-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="modal-title" id="modal-title">Add Expiry Item</div>
+        <button class="btn-icon" id="close-modal-btn" aria-label="Close">✕</button>
+      </div>
+
+      <div class="dropzone" id="ocr-dropzone">
+        <strong>Drop Certificate / License (Image or PDF)</strong>
+        <span>100% Free Browser OCR — auto-detects expiry date with zero AI cost</span>
+        <input type="file" id="ocr-file-input" accept="image/*,.pdf" hidden />
+      </div>
+      <div id="ocr-status" class="ocr-status hidden"></div>
+
+      <form id="item-form">
+        <input type="hidden" id="item-id" />
+        <div class="field">
+          <label>Document / Item Title *</label>
+          <input type="text" id="item-title" required placeholder="e.g. Commercial Auto Insurance" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Category</label>
+            <select id="item-category">
+              <option value="License">License</option>
+              <option value="Insurance">Insurance</option>
+              <option value="Permit">Permit</option>
+              <option value="Contract">Contract</option>
+              <option value="Domain / SSL">Domain / SSL</option>
+              <option value="Certification">Certification</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Expiry Date *</label>
+            <input type="date" id="item-expiry" required />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Entity / Person / Vehicle</label>
+            <input type="text" id="item-entity" placeholder="e.g. Van #4 or Dr. Sara" />
+          </div>
+          <div class="field">
+            <label>Owner / Vendor Email</label>
+            <input type="email" id="item-owner-email" placeholder="owner@company.com" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Renewal Cost (USD)</label>
+            <input type="number" id="item-cost" min="0" step="0.01" placeholder="0" />
+          </div>
+          <div class="field">
+            <label>Reminder Days</label>
+            <input type="text" id="item-reminder-days" value="60,30,7,1" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Notes / Reference #</label>
+          <textarea id="item-notes" rows="2" placeholder="Policy number, registrar, or renewal URL"></textarea>
+        </div>
+        <input type="hidden" id="item-file-name" />
+
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="cancel-modal-btn">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Item</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ───── MAGIC LINK MODAL ───── -->
+  <div id="magic-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="modal-title">Zero-Login Upload Link</div>
+        <button class="btn-icon" id="close-magic-modal" aria-label="Close">✕</button>
+      </div>
+      <p style="font-size:13.5px;color:#64748b;margin-bottom:12px;">
+        Send this link to your staff or vendor. They can upload the renewed document from their phone — no account required.
+      </p>
+      <div class="field">
+        <input type="text" id="magic-link-url" readonly />
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="open-magic-preview">Open Link</button>
+        <button type="button" class="btn btn-accent" id="copy-magic-link">Copy Link</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

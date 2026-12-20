@@ -268,7 +268,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.2.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.3.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 

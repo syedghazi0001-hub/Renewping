@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '5.2.0';
+  const APP_VERSION = '5.3.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -21,8 +21,12 @@
     portalData: null,
     activeView: 'dashboard',
     filterStatus: 'all',
+    filterType: 'all',
     filterCat: 'all',
     filterBranch: 'all',
+    sortBy: 'nearest',
+    dashTypeFilter: 'all',
+    dashLimit: 5,
     searchQuery: '',
     calDate: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
     activeItemId: null,
@@ -1054,6 +1058,25 @@
       + (vendorsOnly.length ? `<optgroup label="Vendors">${vendorsOnly.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</optgroup>` : '');
   }
 
+  function getEntityType(it) {
+    if (it.employee_id) {
+      const emp = STATE.employees.find((e) => Number(e.id) === Number(it.employee_id));
+      if (emp) return emp.type === 'Vendor' ? 'vendor' : 'staff';
+    }
+    const name = String(it.entity_name || '').trim().toLowerCase();
+    if (name) {
+      const empByName = STATE.employees.find((e) => String(e.name || '').trim().toLowerCase() === name);
+      if (empByName) return empByName.type === 'Vendor' ? 'vendor' : 'staff';
+    }
+    return 'general';
+  }
+
+  function entityTypeBadge(type) {
+    if (type === 'vendor') return '<span class="badge badge-yellow">Vendor</span>';
+    if (type === 'staff') return '<span class="badge badge-blue">Staff</span>';
+    return '<span class="badge badge-gray">General</span>';
+  }
+
   function renderDashboard() {
     const total = STATE.items.length;
     let expired = 0, soon = 0, cost90 = 0;
@@ -1071,67 +1094,95 @@
     $('kpi-cost').textContent = money(cost90);
     $('dash-sub').textContent = `${total} tracked documents across ${STATE.branches.length} branch(es) · ${STATE.employees.length} staff/vendors.`;
 
-    const urgent = STATE.items
-      .map((it) => ({ it, st: statusOf(it) }))
-      .filter((x) => x.st.left <= 30)
-      .sort((a, b) => a.st.left - b.st.left)
-      .slice(0, 6);
+    const dashType = STATE.dashTypeFilter || 'all';
+    const dashLimit = Number(STATE.dashLimit) || 5;
+    const allSorted = STATE.items
+      .map((it) => ({ it, st: statusOf(it), et: getEntityType(it) }))
+      .filter((x) => dashType === 'all' || x.et === dashType)
+      .sort((a, b) => a.st.left - b.st.left);
 
-    const urgentEl = $('dash-urgent-list');
-    if (!urgent.length) {
-      urgentEl.innerHTML = `<div class="empty-state" style="padding:20px 0;">All clear! Nothing expired or due within 30 days.</div>`;
-    } else {
-      urgentEl.innerHTML = urgent
-        .map(
-          ({ it, st }) => `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--border);">
-            <div style="min-width:0;">
-              <div style="font-weight:600;font-size:13.5px;">${esc(it.title)} ${it.deadline_type === 'hard' ? '<span class="badge badge-red">HARD</span>' : ''}</div>
-              <div style="font-size:12px;color:var(--muted);">${esc(it.entity_name || it.category)} · due ${esc(it.expiry_date)}</div>
-            </div>
-            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-              <span class="badge ${st.cls}">${esc(st.label)}</span>
-              <button class="btn btn-secondary btn-sm" data-action="detail" data-id="${it.id}">Renew</button>
-            </div>
-          </div>`
-        )
-        .join('');
+    const urgentPool = allSorted.filter((x) => x.st.left <= 30);
+    const displayList = (urgentPool.length ? urgentPool : allSorted).slice(0, dashLimit);
+    const subEl = $('dash-urgent-sub');
+    if (subEl) {
+      subEl.textContent = urgentPool.length
+        ? `Showing top ${displayList.length} of ${urgentPool.length} expired/nearest urgent renewal(s) (sorted by due date).`
+        : `No overdue or ≤30d items right now — showing ${displayList.length} nearest upcoming renewal(s).`;
     }
 
-    const pending = STATE.approvals.filter((a) => a.status === 'pending').slice(0, 4);
+    const urgentEl = $('dash-urgent-list');
+    if (!displayList.length) {
+      urgentEl.innerHTML = `<div class="empty-state" style="padding:26px 18px;">No documents match this filter. Click <strong>+ Add Item</strong> or switch to <strong>All Types</strong>.</div>`;
+    } else {
+      const moreCount = Math.max(0, allSorted.length - displayList.length);
+      urgentEl.innerHTML = displayList
+        .map(({ it, st, et }) => `
+          <div class="item-row">
+            <div style="min-width:0;">
+              <div class="item-title">
+                ${esc(it.title)}
+                ${it.deadline_type === 'hard' ? '<span class="badge badge-red">HARD</span>' : ''}
+                ${entityTypeBadge(et)}
+              </div>
+              <div class="item-meta">${esc(it.category)}${it.entity_name ? ' · ' + esc(it.entity_name) : ''}${it.branch_name ? ' · ' + esc(it.branch_name) : ''}</div>
+            </div>
+            <div><div style="font-weight:600;font-size:13px;">${esc(it.expiry_date)}</div></div>
+            <div><span class="badge ${st.cls}">${esc(st.label)}</span></div>
+            <div style="font-weight:600;font-size:13px;">${money(it.renewal_cost)}</div>
+            <div class="row-actions">
+              <button class="btn btn-secondary btn-sm" data-action="detail" data-id="${it.id}">Details</button>
+              <button class="btn btn-accent btn-sm" data-action="renew" data-id="${it.id}">Renew</button>
+            </div>
+          </div>`)
+        .join('')
+        + (moreCount > 0 ? `<div class="dash-more-foot"><span>+${moreCount} more document(s) hidden on Dashboard to keep it clean.</span><button class="btn btn-secondary btn-sm" data-action="see-all" type="button">See All (${allSorted.length})</button></div>` : '');
+    }
+
+    const pending = STATE.approvals.filter((a) => a.status === 'pending').slice(0, 5);
     const appPrev = $('dash-approvals-preview');
     if (!pending.length) {
-      appPrev.innerHTML = `<div class="empty-state" style="padding:20px 0;">No pending uploads waiting for review.</div>`;
+      appPrev.innerHTML = `<div class="empty-state" style="padding:18px;">No pending uploads waiting for review.</div>`;
     } else {
       appPrev.innerHTML = pending
-        .map(
-          (a) => `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--border);">
+        .map((a) => `
+          <div class="item-row" style="grid-template-columns:2fr 1fr 1fr auto;">
             <div>
               <div style="font-weight:600;font-size:13.5px;">${esc(a.item_title)}</div>
-              <div style="font-size:12px;color:var(--muted);">${esc(a.submitted_by)} → ${esc(a.new_expiry_date)}</div>
+              <div style="font-size:12px;color:var(--muted);">Submitted by ${esc(a.submitted_by)}</div>
             </div>
-            <button class="btn btn-accent btn-sm" data-action="goto-approvals">Review</button>
-          </div>`
-        )
+            <div class="item-meta">Old: ${esc(a.current_expiry || '—')}</div>
+            <div style="font-weight:700;color:var(--accent);font-size:13px;">New: ${esc(a.new_expiry_date)}</div>
+            <div class="row-actions"><button class="btn btn-accent btn-sm" data-action="goto-approvals">Review</button></div>
+          </div>`)
         .join('');
     }
   }
 
   function renderItems() {
     const q = STATE.searchQuery.toLowerCase().trim();
-    const list = STATE.items.filter((it) => {
-      const st = statusOf(it);
-      if (STATE.filterStatus === 'hard' && it.deadline_type !== 'hard') return false;
-      if (STATE.filterStatus !== 'all' && STATE.filterStatus !== 'hard' && st.key !== STATE.filterStatus) return false;
-      if (STATE.filterCat !== 'all' && it.category !== STATE.filterCat) return false;
-      if (STATE.filterBranch !== 'all' && it.branch_name !== STATE.filterBranch) return false;
-      if (q) {
-        const hay = `${it.title} ${it.category} ${it.entity_name} ${it.branch_name} ${it.owner_email} ${it.notes}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+    const list = STATE.items
+      .map((it) => ({ it, st: statusOf(it), et: getEntityType(it) }))
+      .filter(({ it, st, et }) => {
+        if (STATE.filterStatus === 'hard' && it.deadline_type !== 'hard') return false;
+        if (STATE.filterStatus !== 'all' && STATE.filterStatus !== 'hard' && st.key !== STATE.filterStatus) return false;
+        if (STATE.filterType !== 'all' && et !== STATE.filterType) return false;
+        if (STATE.filterCat !== 'all' && it.category !== STATE.filterCat) return false;
+        if (STATE.filterBranch !== 'all' && it.branch_name !== STATE.filterBranch) return false;
+        if (q) {
+          const hay = `${it.title} ${it.category} ${it.entity_name} ${it.branch_name} ${it.owner_email} ${it.notes} ${et}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (STATE.sortBy === 'latest') return b.st.left - a.st.left;
+        if (STATE.sortBy === 'cost') return Number(b.it.renewal_cost || 0) - Number(a.it.renewal_cost || 0);
+        if (STATE.sortBy === 'title') return String(a.it.title || '').localeCompare(String(b.it.title || ''));
+        return a.st.left - b.st.left;
+      });
+
+    const sub = $('items-sub');
+    if (sub) sub.textContent = `Showing ${list.length} of ${STATE.items.length} document(s) in horizontal rows.`;
 
     const container = $('items-list');
     if (!list.length) {
@@ -1140,25 +1191,26 @@
     }
 
     container.innerHTML = list
-      .map((it) => {
-        const st = statusOf(it);
+      .map(({ it, st, et }) => {
         const checks = parseChecklist(it.checklist_json);
         const doneChecks = checks.filter((c) => c.done).length;
         return `
         <div class="item-row">
-          <div>
+          <div style="min-width:0;">
             <div class="item-title">
               ${esc(it.title)}
               <span class="badge ${it.deadline_type === 'hard' ? 'badge-red' : 'badge-gray'}">${it.deadline_type === 'hard' ? 'Hard' : 'Soft'}</span>
+              ${entityTypeBadge(et)}
               ${checks.length ? `<span class="badge badge-blue">${doneChecks}/${checks.length} steps</span>` : ''}
             </div>
             <div class="item-meta">${esc(it.category)} · ${esc(it.entity_name || '—')} ${it.branch_name ? '· ' + esc(it.branch_name) : ''}</div>
           </div>
           <div><div style="font-weight:600;font-size:13px;">${esc(it.expiry_date)}</div><div class="item-meta">${it.notice_date ? 'Notice: ' + esc(it.notice_date) : 'No notice date'}</div></div>
           <div><span class="badge ${st.cls}">${esc(st.label)}</span></div>
-          <div style="font-weight:600;">${money(it.renewal_cost)}</div>
+          <div style="font-weight:600;font-size:13px;">${money(it.renewal_cost)}</div>
           <div class="row-actions">
             <button class="btn btn-secondary btn-sm" data-action="detail" data-id="${it.id}">Details</button>
+            <button class="btn btn-accent btn-sm" data-action="renew" data-id="${it.id}">Renew</button>
             <button class="btn btn-secondary btn-sm" data-action="magic" data-id="${it.id}">Link</button>
             <button class="btn btn-secondary btn-sm" data-action="edit" data-id="${it.id}">Edit</button>
             <button class="btn btn-danger btn-sm" data-action="delete" data-id="${it.id}">Del</button>
@@ -1554,7 +1606,7 @@
     openModal('item-modal');
   }
 
-  async function openDetailModal(itemId) {
+  async function openDetailModal(itemId, focusRenew = false) {
     const item = STATE.items.find((i) => Number(i.id) === Number(itemId));
     if (!item) return;
     STATE.activeItemId = item.id;
@@ -1585,6 +1637,16 @@
     const histEl = $('detail-history');
     histEl.innerHTML = 'Loading history...';
     openModal('detail-modal');
+    if (focusRenew) {
+      setTimeout(() => {
+        const sec = $('detail-renew-section');
+        if (sec) {
+          sec.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          sec.classList.add('highlight-pulse');
+          setTimeout(() => sec.classList.remove('highlight-pulse'), 1400);
+        }
+      }, 80);
+    }
 
     try {
       let hist = [];
@@ -1953,6 +2015,11 @@
         renderItems();
       });
     });
+    $('dash-type-filter')?.addEventListener('change', (e) => { STATE.dashTypeFilter = e.target.value; renderDashboard(); });
+    $('dash-limit-filter')?.addEventListener('change', (e) => { STATE.dashLimit = Number(e.target.value) || 5; renderDashboard(); });
+    $('dash-see-all-btn')?.addEventListener('click', () => switchView('items'));
+    $('type-filter')?.addEventListener('change', (e) => { STATE.filterType = e.target.value; renderItems(); });
+    $('sort-filter')?.addEventListener('change', (e) => { STATE.sortBy = e.target.value; renderItems(); });
     $('cat-filter').addEventListener('change', (e) => { STATE.filterCat = e.target.value; renderItems(); });
     $('branch-filter').addEventListener('change', (e) => { STATE.filterBranch = e.target.value; renderItems(); });
     $('search-input').addEventListener('input', (e) => { STATE.searchQuery = e.target.value; renderItems(); });
@@ -1970,7 +2037,9 @@
       const id = parseInt(btn.dataset.id, 10);
 
       if (action === 'goto-approvals') return switchView('approvals');
-      if (action === 'detail') return openDetailModal(id);
+      if (action === 'see-all') return switchView('items');
+      if (action === 'detail') return openDetailModal(id, false);
+      if (action === 'renew') return openDetailModal(id, true);
       if (action === 'edit') return openItemModal(STATE.items.find((i) => Number(i.id) === id));
       if (action === 'delete') {
         if (!confirm('Delete this document permanently?')) return;

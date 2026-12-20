@@ -253,18 +253,46 @@
           </div>
         </section>
 
-        <div class="grid-2">
-          <div class="card">
-            <h3>Action Required (Next 30 Days & Expired)</h3>
-            <p class="card-sub">Sorted by urgency — click Renew or Upload Link directly.</p>
-            <div id="dash-urgent-list"></div>
+        <section class="panel" style="margin-bottom:16px;">
+          <div class="panel-head-row">
+            <div>
+              <h3 style="font-size:15px;font-weight:700;margin-bottom:2px;">Action Required (Expired &amp; Nearest Due)</h3>
+              <p class="card-sub" style="margin-bottom:0;" id="dash-urgent-sub">Showing top 5 most urgent renewals sorted by expiry date.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <select id="dash-type-filter" class="search-input" style="min-width:120px;padding:6px 10px;">
+                <option value="all">All Types</option>
+                <option value="vendor">Vendors</option>
+                <option value="staff">Staff</option>
+                <option value="general">General</option>
+              </select>
+              <select id="dash-limit-filter" class="search-input" style="min-width:96px;padding:6px 10px;">
+                <option value="5" selected>Top 5</option>
+                <option value="10">Top 10</option>
+              </select>
+              <button class="btn btn-secondary btn-sm" id="dash-see-all-btn" type="button">See All →</button>
+            </div>
           </div>
-          <div class="card">
-            <h3>Pending Approvals & Quick Stats</h3>
-            <p class="card-sub">Documents waiting for manager review.</p>
-            <div id="dash-approvals-preview"></div>
+          <div class="list-head-row">
+            <div>Document &amp; Holder</div>
+            <div>Due Date</div>
+            <div>Status</div>
+            <div>Cost</div>
+            <div style="text-align:right;">Actions</div>
           </div>
-        </div>
+          <div id="dash-urgent-list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head-row">
+            <div>
+              <h3 style="font-size:15px;font-weight:700;margin-bottom:2px;">Pending Approvals</h3>
+              <p class="card-sub" style="margin-bottom:0;">Documents waiting for manager review.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" data-action="goto-approvals" type="button">View Queue →</button>
+          </div>
+          <div id="dash-approvals-preview"></div>
+        </section>
       </main>
 
       <!-- ALL DOCUMENTS VIEW -->
@@ -285,12 +313,33 @@
             <button class="pill" data-filter="hard">Hard Only</button>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <select id="cat-filter" class="search-input" style="min-width:140px;"><option value="all">All Categories</option></select>
-            <select id="branch-filter" class="search-input" style="min-width:130px;"><option value="all">All Branches</option></select>
+            <select id="type-filter" class="search-input" style="min-width:120px;">
+              <option value="all">All Types</option>
+              <option value="vendor">Vendors</option>
+              <option value="staff">Staff</option>
+              <option value="general">General</option>
+            </select>
+            <select id="cat-filter" class="search-input" style="min-width:135px;"><option value="all">All Categories</option></select>
+            <select id="branch-filter" class="search-input" style="min-width:125px;"><option value="all">All Branches</option></select>
+            <select id="sort-filter" class="search-input" style="min-width:145px;">
+              <option value="nearest" selected>Nearest Due First</option>
+              <option value="latest">Latest Due First</option>
+              <option value="cost">Highest Cost</option>
+              <option value="title">Name (A–Z)</option>
+            </select>
             <input type="search" id="search-input" class="search-input" placeholder="Search title, person..." />
           </div>
         </div>
-        <section class="panel" id="items-list"></section>
+        <section class="panel">
+          <div class="list-head-row">
+            <div>Document &amp; Holder</div>
+            <div>Due Date</div>
+            <div>Status</div>
+            <div>Cost</div>
+            <div style="text-align:right;">Actions</div>
+          </div>
+          <div id="items-list"></div>
+        </section>
       </main>
 
       <!-- APPROVALS QUEUE VIEW -->
@@ -533,7 +582,7 @@
         </div>
       </div>
 
-      <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:14px;margin-bottom:14px;">
+      <div id="detail-renew-section" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:14px;margin-bottom:14px;transition:box-shadow 0.25s;">
         <h4 style="font-size:13.5px;font-weight:700;color:#065f46;margin-bottom:2px;">2. Renew This Document (OCR or Manual)</h4>
         <p style="font-size:12px;color:#047857;margin-bottom:10px;">Upload the <strong>new</strong> certificate photo to auto-fill the new expiry date (blocks duplicate old files), or enter it manually. Your old expiry is saved below.</p>
         <div class="dropzone" id="renew-ocr-dropzone" style="background:#fff;margin-bottom:8px;padding:12px;">

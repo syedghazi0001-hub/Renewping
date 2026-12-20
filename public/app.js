@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '5.5.0';
+  const APP_VERSION = '5.5.1';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -1330,6 +1330,95 @@
       </div>`;
   }
 
+
+  function openPersonModal(empId) {
+    const e = STATE.employees.find((x) => Number(x.id) === Number(empId));
+    if (!e) return;
+    const pUser = e.portal_username || String(e.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const pPass = e.portal_password || '—';
+    const linked = STATE.items.filter((it) => Number(it.employee_id) === Number(e.id));
+    const badgeCls = e.type === 'Vendor' ? 'badge-green' : 'badge-blue';
+    const pwAlert = e.password_updated_at
+      ? `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:9px;padding:9px 11px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+           <span style="font-size:12px;color:#92400e;"><strong>Password changed</strong>${e.password_note ? ' · ' + esc(e.password_note) : ''}</span>
+           <button type="button" class="btn btn-secondary btn-sm" data-action="ack-pw" data-id="${e.id}">Mark Reviewed</button>
+         </div>`
+      : '';
+
+    $('pm-title').textContent = e.name;
+    $('pm-body').innerHTML = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
+        <span class="badge ${badgeCls}">${esc(e.type)}</span>
+        ${e.branch_name ? `<span class="badge badge-gray">${esc(e.branch_name)}</span>` : ''}
+        <span class="badge badge-gray">${linked.length} doc(s)</span>
+      </div>
+      ${pwAlert}
+      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:12px;font-size:13px;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div><div style="font-size:11px;color:var(--muted);text-transform:uppercase;font-weight:700;">Role</div><div style="font-weight:600;">${esc(e.role_title || '—')}</div></div>
+          <div><div style="font-size:11px;color:var(--muted);text-transform:uppercase;font-weight:700;">Phone</div><div style="font-weight:600;">${esc(e.phone || '—')}</div></div>
+          <div style="grid-column:1/-1;"><div style="font-size:11px;color:var(--muted);text-transform:uppercase;font-weight:700;">Email</div><div style="font-weight:600;">${esc(e.email || '—')}</div></div>
+        </div>
+      </div>
+
+      <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:14px;">
+        <div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:8px;">Portal Login</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:13px;">
+          <span style="color:var(--muted);">ID</span>
+          <code style="font-weight:700;background:#fff;border:1px solid var(--border);padding:3px 8px;border-radius:6px;">${esc(pUser)}</code>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;">
+          <span style="color:var(--muted);">Password</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <code id="pm-pw-val" data-pw="${esc(pPass)}" data-shown="0" style="font-weight:700;background:#fff;border:1px solid var(--border);padding:3px 8px;border-radius:6px;">••••••</code>
+            <button type="button" class="btn btn-secondary btn-sm" id="pm-pw-toggle">Show</button>
+          </div>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-accent btn-sm" data-action="copy-login" data-id="${e.id}">Copy Login</button>
+        </div>
+      </div>
+
+      <div>
+        <div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:6px;">Linked Documents (${linked.length})</div>
+        ${
+          linked.length
+            ? linked.map((it) => {
+                const st = statusOf(it);
+                return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px;">
+                  <div style="min-width:0;">
+                    <div style="font-weight:600;">${esc(it.title)}</div>
+                    <div style="font-size:11.5px;color:var(--muted);">${esc(it.category)} · ${esc(it.expiry_date)}</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                    <span class="badge ${st.cls}">${esc(st.label)}</span>
+                    <button type="button" class="btn btn-secondary btn-sm" data-action="detail" data-id="${it.id}">Open</button>
+                  </div>
+                </div>`;
+              }).join('')
+            : `<div style="font-size:12.5px;color:var(--muted);padding:8px 0;">No linked documents.</div>`
+        }
+      </div>
+
+      <div class="modal-foot" style="margin-top:14px;">
+        <button type="button" class="btn btn-danger btn-sm" data-action="del-emp" data-id="${e.id}">Delete</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-close="person-modal">Close</button>
+      </div>`;
+
+    const toggleBtn = $('pm-pw-toggle');
+    if (toggleBtn) {
+      toggleBtn.onclick = () => {
+        const el = $('pm-pw-val');
+        const shown = el.dataset.shown === '1';
+        el.textContent = shown ? '••••••' : el.dataset.pw;
+        el.dataset.shown = shown ? '0' : '1';
+        toggleBtn.textContent = shown ? 'Show' : 'Hide';
+      };
+    }
+
+    openModal('person-modal');
+  }
+
   function renderStaff() {
     const limit = STATE.user?.employee_limit || 1;
     const list = STATE.employees.filter((e) => e.type !== 'Vendor');
@@ -1995,7 +2084,7 @@
       if (action === 'goto-approvals') return switchView('approvals');
       if (action === 'see-all') return switchView('items');
       if (action === 'dash-expand-all') { STATE.dashLimit = 'all'; if ($('dash-limit-filter')) $('dash-limit-filter').value = 'all'; return renderDashboard(); }
-      if (action === 'detail') return openDetailModal(id, false);
+      if (action === 'detail') { closeModal('person-modal'); return openDetailModal(id, false); }
       if (action === 'renew') return openDetailModal(id, true);
       if (action === 'edit') return openItemModal(STATE.items.find((i) => Number(i.id) === id));
       if (action === 'delete') {
@@ -2049,7 +2138,7 @@
           toast(action === 'approve' ? 'Approved & archived!' : 'Submission rejected');
         } catch (err) { toast(err.message); }
       }
-      if (action === 'del-emp') {
+      if (action === 'del-emp') { closeModal('person-modal');
         try {
           if (STATE.mode === 'demo') STATE.employees = STATE.employees.filter((x) => Number(x.id) !== id);
           else await api(`/employees/${id}`, { method: 'DELETE' });

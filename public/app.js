@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.0.0';
+  const APP_VERSION = '6.1.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -1865,10 +1865,53 @@
       } catch (err) { toast(err.message); }
     });
 
+    let pendingOtpChallenge = '';
+
+    function showOtpStep(email, challenge) {
+      pendingOtpChallenge = challenge;
+      $('login-form').classList.add('hidden');
+      $('signup-form').classList.add('hidden');
+      if ($('otp-email-label')) $('otp-email-label').textContent = email;
+      if ($('otp-code-input')) $('otp-code-input').value = '';
+      $('otp-form')?.classList.remove('hidden');
+      setTimeout(() => $('otp-code-input')?.focus(), 50);
+    }
+
+    $('otp-back-btn')?.addEventListener('click', () => {
+      pendingOtpChallenge = '';
+      $('otp-form')?.classList.add('hidden');
+      const isLogin = $('tab-login')?.classList.contains('active');
+      if (isLogin) $('login-form').classList.remove('hidden');
+      else $('signup-form').classList.remove('hidden');
+    });
+
+    $('otp-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      await withLoading(btn, 'Verifying...', async () => {
+        try {
+          const res = await api('/auth/verify-otp', {
+            method: 'POST',
+            body: JSON.stringify({ challenge: pendingOtpChallenge, code: $('otp-code-input').value.trim() }),
+          });
+          pendingOtpChallenge = '';
+          $('otp-form').classList.add('hidden');
+          $('login-form').classList.remove('hidden');
+          STATE.mode = 'cloudflare-d1';
+          STATE.token = '';
+          localStorage.removeItem('rp_v3_token');
+          await loadWorkspace();
+          toast('Verified & signed in!');
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    });
+
     $('login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = e.target.querySelector('button[type="submit"]');
-      await withLoading(btn, 'Signing in...', async () => {
+      await withLoading(btn, 'Sending code...', async () => {
         try {
           const res = await api('/auth/login', {
             method: 'POST',
@@ -1880,9 +1923,12 @@
             localStorage.setItem('rp_v5_portal_token', res.token);
             showPortalView(res);
             toast('Signed into your Portal');
+          } else if (res.otp_required) {
+            showOtpStep(res.email, res.challenge);
+            toast('6-digit OTP sent to your email!');
           } else {
-            STATE.token = res.token;
-            localStorage.removeItem('rp_v3_token'); // Security: cookie-only auth
+            STATE.token = '';
+            localStorage.removeItem('rp_v3_token');
             await loadWorkspace();
             toast('Signed in successfully');
           }
@@ -1895,7 +1941,7 @@
     $('signup-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = e.target.querySelector('button[type="submit"]');
-      await withLoading(btn, 'Creating...', async () => {
+      await withLoading(btn, 'Sending code...', async () => {
         try {
           const res = await api('/auth/signup', {
             method: 'POST',
@@ -1906,11 +1952,16 @@
               password: $('signup-password').value,
             }),
           });
-          STATE.mode = 'cloudflare-d1';
-          STATE.token = res.token;
-          localStorage.removeItem('rp_v3_token'); // Security: cookie-only auth
-          await loadWorkspace();
-          toast('Workspace created!');
+          if (res.otp_required) {
+            showOtpStep(res.email, res.challenge);
+            toast('Check your email for the 6-digit OTP!');
+          } else {
+            STATE.mode = 'cloudflare-d1';
+            STATE.token = '';
+            localStorage.removeItem('rp_v3_token');
+            await loadWorkspace();
+            toast('Workspace created!');
+          }
         } catch (err) {
           toast(err.message);
         }

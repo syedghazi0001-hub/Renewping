@@ -275,17 +275,52 @@ async function maybeInstantNotify(env, companyId, itemId, title, category, entit
 }
 
 async function sendEmail(env, to, subject, html) {
-  if (!env.RESEND_API_KEY || !env.FROM_EMAIL || !to) return false;
+  if (!env.RESEND_API_KEY || !to) return { ok: false, error: 'RESEND_API_KEY not configured in Cloudflare Secrets.' };
+  const fromAddr = env.FROM_EMAIL || env.EMAIL_FROM || 'RenewPing <onboarding@resend.dev>';
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: env.FROM_EMAIL, to: [to], subject, html }),
+      body: JSON.stringify({ from: fromAddr, to: [to], subject, html }),
     });
-    return res.ok;
+    if (!res.ok) {
+      let msg = 'Email send failed.';
+      try {
+        const j = await res.json();
+        if (j && j.message) msg = j.message;
+      } catch {}
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
   } catch {
-    return false;
+    return { ok: false, error: 'Network error sending email.' };
   }
+}
+
+function makeOtpCode() {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return String(100000 + (buf[0] % 900000));
+}
+
+async function signOtpPayload(env, dataStr) {
+  const secret = String(env.OTP_SECRET || env.RESEND_API_KEY || 'renewping-otp-fallback');
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(dataStr));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function sendOtpEmail(env, toEmail, code, purpose) {
+  const label = purpose === 'signup' ? 'verify your new workspace' : 'sign in to RenewPing';
+  const html = `
+    <div style="font-family:Inter,Arial,sans-serif;max-width:440px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+      <h2 style="margin:0 0 8px;color:#0f172a;font-size:20px;">RenewPing Verification Code</h2>
+      <p style="margin:0 0 16px;color:#475569;font-size:14px;">Use this 6-digit code to ${label}:</p>
+      <div style="font-size:32px;font-weight:800;letter-spacing:8px;text-align:center;background:#f0fdf4;color:#059669;padding:14px;border-radius:10px;border:1px solid #bbf7d0;">${code}</div>
+      <p style="margin:16px 0 0;color:#64748b;font-size:12px;">Expires in 10 minutes. If you did not request this, ignore this email.</p>
+    </div>`;
+  return await sendEmail(env, toEmail, `${code} is your RenewPing code`, html);
 }
 
 async function runDailyReminders(env) {
@@ -352,47 +387,41 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.0.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.1.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
   // ── AUTH ──
   if (path === '/auth/signup' && method === 'POST') {
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    if (isLoginBlocked(ip)) return err('Too many attempts. Wait 5 minutes.', 429);
     const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const companyName = String(b.company_name || '').trim();
     const name = String(b.name || '').trim();
     const email = String(b.email || '').trim().toLowerCase();
     const password = String(b.password || '');
     if (!companyName || !name || !email || password.length < 6) return err('Fill all fields (password min 6 chars).', 400);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err('Enter a valid email address.', 400);
 
     const dup = await env.DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(email).first();
     if (dup) return err('Account with this email already exists.', 409);
 
-    const comp = await env.DB.prepare(
-      `INSERT INTO companies (name, plan, item_limit, employee_limit, alert_email) VALUES (?, 'free', 15, 1, ?)`
-    ).bind(companyName, email).run();
-    const companyId = comp.meta.last_row_id;
+    if (!env.RESEND_API_KEY) {
+      return err('Email OTP not configured yet. Add RESEND_API_KEY in Cloudflare Worker Secrets.', 503);
+    }
 
+    const code = makeOtpCode();
+    const exp = Date.now() + 600000;
     const salt = randomToken(16);
-    const hash = await hashPassword(password, salt);
-    const u = await env.DB.prepare(
-      `INSERT INTO users (company_id, name, email, password_hash, password_salt, role) VALUES (?, ?, ?, ?, ?, 'owner')`
-    ).bind(companyId, name, email, hash, salt).run();
-    const userId = u.meta.last_row_id;
-
-    await seedCompanyDefaults(env, companyId);
-
-    const token = randomToken(24);
-    const expires = new Date(Date.now() + 30 * 86400000).toISOString();
-    await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, userId, companyId, expires).run();
-    await logAudit(env, companyId, null, name, 'ACCOUNT_CREATED', `Workspace "${companyName}" initialized`);
-    await notify(env, companyId, null, 'system', 'Welcome to RenewPing v3', 'Default categories and Head Office branch created.');
-
-    return json(
-      { ok: true, token, user: { id: userId, name, email, role: 'owner', company_id: companyId, company_name: companyName, plan: 'free', item_limit: 15, employee_limit: 1, alert_email: email, reminder_days: '30,7,2,1', escalation_days: 7 } },
-      201,
-      { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` }
-    );
+    const pwHash = await hashPassword(password, salt);
+    const payloadObj = { purpose: 'signup', email, companyName, name, pwHash, salt, exp };
+    const payloadB64 = btoa(unescape(encodeURIComponent(JSON.stringify(payloadObj))));
+    const sig = await signOtpPayload(env, `${payloadB64}.${code}`);
+    const sent = await sendOtpEmail(env, email, code, 'signup');
+    if (!sent.ok) {
+      return err(`Could not send OTP email: ${sent.error}`, 502);
+    }
+    return json({ ok: true, otp_required: true, purpose: 'signup', email, challenge: `${payloadB64}.${sig}` });
   }
 
   if (path === '/auth/login' && method === 'POST') {
@@ -412,12 +441,20 @@ async function handleApi(request, env, path, segments) {
     if (user) {
       const check = await hashPassword(password, user.password_salt);
       if (safeEqual(check, user.password_hash)) {
-        const token = randomToken(24);
-        const expires = new Date(Date.now() + 30 * 86400000).toISOString();
-        await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, user.id, user.company_id, expires).run();
-        const { password_hash, password_salt, ...safeUser } = user;
+        if (!env.RESEND_API_KEY) {
+          return err('Email OTP not configured yet. Add RESEND_API_KEY in Cloudflare Worker Secrets.', 503);
+        }
+        const code = makeOtpCode();
+        const exp = Date.now() + 600000;
+        const payloadObj = { purpose: 'login', userId: user.id, companyId: user.company_id, email: user.email, exp };
+        const payloadB64 = btoa(unescape(encodeURIComponent(JSON.stringify(payloadObj))));
+        const sig = await signOtpPayload(env, `${payloadB64}.${code}`);
+        const sent = await sendOtpEmail(env, user.email, code, 'login');
+        if (!sent.ok) {
+          return err(`Could not send OTP email: ${sent.error}`, 502);
+        }
         clearLoginFails(ip);
-        return json({ ok: true, role_mode: 'admin', token, user: safeUser }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` });
+        return json({ ok: true, otp_required: true, purpose: 'login', email: user.email, challenge: `${payloadB64}.${sig}` });
       }
     }
 
@@ -446,6 +483,68 @@ async function handleApi(request, env, path, segments) {
 
     recordLoginFail(ip);
     return err('Invalid Email / ID or password.', 401);
+  }
+
+
+  if (path === '/auth/verify-otp' && method === 'POST') {
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    if (isLoginBlocked(ip)) return err('Too many failed attempts. Wait 5 minutes.', 429);
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
+    const challenge = String(b.challenge || '').trim();
+    const code = String(b.code || '').trim();
+    if (!challenge.includes('.') || !/^\d{6}$/.test(code)) {
+      recordLoginFail(ip);
+      return err('Enter the 6-digit code from your email.', 400);
+    }
+    const dot = challenge.indexOf('.');
+    const payloadB64 = challenge.slice(0, dot);
+    const givenSig = challenge.slice(dot + 1);
+    const expectedSig = await signOtpPayload(env, `${payloadB64}.${code}`);
+    if (!safeEqual(givenSig, expectedSig)) {
+      recordLoginFail(ip);
+      return err('Invalid OTP code.', 401);
+    }
+    let payload = null;
+    try { payload = JSON.parse(decodeURIComponent(escape(atob(payloadB64)))); } catch { return err('Invalid OTP challenge.', 400); }
+    if (!payload || Date.now() > Number(payload.exp || 0)) {
+      return err('OTP code expired. Please request a new one.', 401);
+    }
+
+    clearLoginFails(ip);
+    const token = randomToken(24);
+    const expires = new Date(Date.now() + 30 * 86400000).toISOString();
+
+    if (payload.purpose === 'signup') {
+      const dup = await env.DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(payload.email).first();
+      if (dup) return err('Account already exists. Please sign in.', 409);
+      const comp = await env.DB.prepare(
+        `INSERT INTO companies (name, plan, item_limit, employee_limit, alert_email) VALUES (?, 'free', 15, 1, ?)`
+      ).bind(payload.companyName, payload.email).run();
+      const companyId = comp.meta.last_row_id;
+      const u = await env.DB.prepare(
+        `INSERT INTO users (company_id, name, email, password_hash, password_salt, role) VALUES (?, ?, ?, ?, ?, 'admin')`
+      ).bind(companyId, payload.name, payload.email, payload.pwHash, payload.salt).run();
+      const userId = u.meta.last_row_id;
+      await seedCompanyDefaults(env, companyId);
+      await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, userId, companyId, expires).run();
+      return json({
+        ok: true, role_mode: 'admin',
+        user: { id: userId, company_id: companyId, name: payload.name, email: payload.email, role: 'admin', company_name: payload.companyName, plan: 'free', item_limit: 15, employee_limit: 1, alert_email: payload.email, reminder_days: '30,7,2,1', escalation_days: 7 }
+      }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` });
+    }
+
+    if (payload.purpose === 'login') {
+      const user = await env.DB.prepare(
+        `SELECT u.id, u.company_id, u.name, u.email, u.role,
+                c.name AS company_name, c.plan, c.item_limit, c.employee_limit, c.alert_email, c.reminder_days, c.escalation_days
+         FROM users u JOIN companies c ON c.id = u.company_id WHERE u.id = ? AND u.company_id = ?`
+      ).bind(payload.userId, payload.companyId).first();
+      if (!user) return err('Account not found.', 404);
+      await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, user.id, user.company_id, expires).run();
+      return json({ ok: true, role_mode: 'admin', user }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` });
+    }
+
+    return err('Unknown OTP purpose.', 400);
   }
 
   if (path === '/auth/logout' && method === 'POST') {

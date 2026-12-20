@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS employees (
   phone TEXT DEFAULT '',
   branch_name TEXT DEFAULT '',
   type TEXT NOT NULL DEFAULT 'Employee',
+  portal_username TEXT,
+  portal_password TEXT,
+  password_note TEXT DEFAULT '',
+  password_updated_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
 );
@@ -167,3 +171,15 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_company ON notifications(company_id, is_read, created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_company ON audit_logs(company_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_magic_item ON magic_links(item_id);
+
+CREATE TABLE IF NOT EXISTS holidays (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  company_id INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT,
+  notes TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_holidays_company ON holidays(company_id, start_date);

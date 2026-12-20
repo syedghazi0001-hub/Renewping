@@ -48,6 +48,34 @@ function getBearer(request) {
   return match ? match[1] : null;
 }
 
+
+function makePortalUsername(name) {
+  return String(name || 'user').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'user';
+}
+
+function makePortalPassword() {
+  const num = Math.floor(1000 + Math.random() * 9000);
+  return `RP-${num}`;
+}
+
+async function requirePortalAuth(request, env) {
+  const token = getBearer(request);
+  if (!token || !token.startsWith('pt_')) return null;
+  const raw = token.slice(3);
+  const idx = raw.indexOf('.');
+  if (idx < 1) return null;
+  const empId = parseInt(raw.slice(0, idx), 10);
+  const sig = raw.slice(idx + 1);
+  if (Number.isNaN(empId) || !sig) return null;
+  const emp = await env.DB.prepare(
+    `SELECT e.*, c.name AS company_name FROM employees e JOIN companies c ON c.id = e.company_id WHERE e.id = ?`
+  ).bind(empId).first();
+  if (!emp) return null;
+  const expected = await hashPassword(`${emp.id}:${emp.portal_password || ''}`, 'rp-portal-salt-v5');
+  if (sig !== expected.slice(0, 24)) return null;
+  return emp;
+}
+
 async function requireAuth(request, env) {
   const token = getBearer(request);
   if (!token) return null;
@@ -133,9 +161,11 @@ async function resolveOrCreateHolder(env, auth, employeeIdRaw, holderNameRaw, ho
   if ((cntRow?.cnt || 0) < auth.employee_limit) {
     const validTypes = ['Employee', 'Vendor', 'Contractor'];
     const hType = validTypes.includes(holderTypeRaw) ? holderTypeRaw : 'Vendor';
+    const pUser = makePortalUsername(holderName);
+    const pPass = makePortalPassword();
     const er = await env.DB.prepare(
-      `INSERT INTO employees (company_id, name, role_title, email, branch_name, type) VALUES (?, ?, ?, ?, ?, ?)`
-    ).bind(auth.company_id, holderName, hType === 'Vendor' ? 'Auto-detected Vendor' : '', String(ownerEmail || ''), String(branchName || ''), hType).run();
+      `INSERT INTO employees (company_id, name, role_title, email, branch_name, type, portal_username, portal_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(auth.company_id, holderName, hType === 'Vendor' ? 'Auto-detected Vendor' : '', String(ownerEmail || ''), String(branchName || ''), hType, pUser, pPass).run();
     await logAudit(env, auth.company_id, null, auth.name, 'EMPLOYEE_AUTO_CREATED', `${holderName} (${hType}) via Smart OCR`);
     return { empId: er.meta.last_row_id, autoCreated: true, holderName, holderType: hType };
   }
@@ -238,7 +268,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '4.1.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.0.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -353,6 +383,70 @@ async function handleApi(request, env, path, segments) {
     return json(await runDailyReminders(env));
   }
 
+  // ── STAFF / VENDOR SELF-SERVICE PORTAL ──
+  if (path === '/portal/login' && method === 'POST') {
+    const b = await request.json();
+    const idInput = String(b.username || '').trim().toLowerCase();
+    const pw = String(b.password || '').trim();
+    if (!idInput || !pw) return err('Enter your Name/ID and password.', 400);
+    const emp = await env.DB.prepare(
+      `SELECT e.*, c.name AS company_name FROM employees e JOIN companies c ON c.id = e.company_id
+       WHERE (LOWER(e.name) = ? OR LOWER(e.portal_username) = ? OR LOWER(e.email) = ?) AND e.portal_password = ? LIMIT 1`
+    ).bind(idInput, idInput, idInput, pw).first();
+    if (!emp) return err('Invalid Name/ID or password.', 401);
+    const sig = (await hashPassword(`${emp.id}:${emp.portal_password || ''}`, 'rp-portal-salt-v5')).slice(0, 24);
+    const token = `pt_${emp.id}.${sig}`;
+    const [itemsRes, holsRes] = await Promise.all([
+      env.DB.prepare(`SELECT id, title, category, entity_name, expiry_date, notice_date, grace_date, deadline_type, status FROM items WHERE company_id = ? AND employee_id = ? ORDER BY expiry_date ASC`).bind(emp.company_id, emp.id).all(),
+      env.DB.prepare(`SELECT id, title, start_date, end_date, notes FROM holidays WHERE company_id = ? ORDER BY start_date ASC`).bind(emp.company_id).all(),
+    ]);
+    return json({ ok: true, token, profile: { id: emp.id, name: emp.name, type: emp.type, company_name: emp.company_name, portal_username: emp.portal_username || makePortalUsername(emp.name) }, items: itemsRes.results || [], holidays: holsRes.results || [] });
+  }
+
+  if (path === '/portal/me' && method === 'GET') {
+    const emp = await requirePortalAuth(request, env);
+    if (!emp) return err('Portal session expired. Please sign in.', 401);
+    const [itemsRes, holsRes] = await Promise.all([
+      env.DB.prepare(`SELECT id, title, category, entity_name, expiry_date, notice_date, grace_date, deadline_type, status FROM items WHERE company_id = ? AND employee_id = ? ORDER BY expiry_date ASC`).bind(emp.company_id, emp.id).all(),
+      env.DB.prepare(`SELECT id, title, start_date, end_date, notes FROM holidays WHERE company_id = ? ORDER BY start_date ASC`).bind(emp.company_id).all(),
+    ]);
+    return json({ ok: true, profile: { id: emp.id, name: emp.name, type: emp.type, company_name: emp.company_name, portal_username: emp.portal_username || makePortalUsername(emp.name) }, items: itemsRes.results || [], holidays: holsRes.results || [] });
+  }
+
+  if (path === '/portal/submit-renewal' && method === 'POST') {
+    const emp = await requirePortalAuth(request, env);
+    if (!emp) return err('Portal session expired.', 401);
+    const b = await request.json();
+    const itemId = parseInt(b.item_id, 10);
+    const newExpiry = String(b.expiry_date || '').trim();
+    if (!itemId || !isValidDate(newExpiry)) return err('Valid document and expiry date required.', 400);
+    const item = await env.DB.prepare(`SELECT id, title FROM items WHERE id = ? AND company_id = ? AND employee_id = ?`).bind(itemId, emp.company_id, emp.id).first();
+    if (!item) return err('Document not assigned to you.', 404);
+    await env.DB.prepare(
+      `INSERT INTO approvals (company_id, item_id, submitted_by, new_expiry_date, file_name, notes, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')`
+    ).bind(emp.company_id, item.id, `${emp.name} (Portal)`, newExpiry, b.file_name || null, String(b.notes || '')).run();
+    await notify(env, emp.company_id, item.id, 'uploaded', `Portal Renewal: ${item.title}`, `${emp.name} submitted new expiry ${newExpiry} for approval.`);
+    await logAudit(env, emp.company_id, item.id, emp.name, 'PORTAL_RENEWAL_SUBMITTED', `${item.title} -> ${newExpiry}`);
+    return json({ ok: true, message: 'Submitted for admin approval.' });
+  }
+
+  if (path === '/portal/change-password' && method === 'POST') {
+    const emp = await requirePortalAuth(request, env);
+    if (!emp) return err('Portal session expired.', 401);
+    const b = await request.json();
+    const oldPw = String(emp.portal_password || '');
+    const newPw = String(b.new_password || '').trim();
+    if (newPw.length < 4) return err('New password must be at least 4 characters.', 400);
+    const changeNote = `Changed from "${oldPw}" to "${newPw}" on ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`;
+    await env.DB.prepare(
+      `UPDATE employees SET portal_password = ?, password_note = ?, password_updated_at = datetime('now') WHERE id = ? AND company_id = ?`
+    ).bind(newPw, changeNote, emp.id, emp.company_id).run();
+    await notify(env, emp.company_id, null, 'system', `Password Updated: ${emp.name}`, `${emp.type} "${emp.name}" changed portal password (${oldPw} -> ${newPw}).`);
+    await logAudit(env, emp.company_id, null, emp.name, 'PORTAL_PASSWORD_CHANGED', changeNote);
+    const sig = (await hashPassword(`${emp.id}:${newPw}`, 'rp-portal-salt-v5')).slice(0, 24);
+    return json({ ok: true, token: `pt_${emp.id}.${sig}` });
+  }
+
   // ── AUTHENTICATED ROUTES ──
   const auth = await requireAuth(request, env);
   if (!auth) return err('Please sign in.', 401);
@@ -361,7 +455,7 @@ async function handleApi(request, env, path, segments) {
 
   // Bootstrap all workspace data in 1 fast call
   if (path === '/bootstrap' && method === 'GET') {
-    const [it, cat, br, emp, app, nt, au] = await Promise.all([
+    const [it, cat, br, emp, app, nt, au, hol] = await Promise.all([
       env.DB.prepare(`SELECT * FROM items WHERE company_id = ? ORDER BY expiry_date ASC`).bind(auth.company_id).all(),
       env.DB.prepare(`SELECT * FROM categories WHERE company_id = ? ORDER BY name ASC`).bind(auth.company_id).all(),
       env.DB.prepare(`SELECT * FROM branches WHERE company_id = ? ORDER BY name ASC`).bind(auth.company_id).all(),
@@ -373,6 +467,7 @@ async function handleApi(request, env, path, segments) {
       ).bind(auth.company_id).all(),
       env.DB.prepare(`SELECT * FROM notifications WHERE company_id = ? ORDER BY created_at DESC LIMIT 40`).bind(auth.company_id).all(),
       env.DB.prepare(`SELECT * FROM audit_logs WHERE company_id = ? ORDER BY created_at DESC LIMIT 80`).bind(auth.company_id).all(),
+      env.DB.prepare(`SELECT * FROM holidays WHERE company_id = ? ORDER BY start_date ASC`).bind(auth.company_id).all(),
     ]);
     return json({
       ok: true,
@@ -384,6 +479,7 @@ async function handleApi(request, env, path, segments) {
       approvals: app.results || [],
       notifications: nt.results || [],
       auditLogs: au.results || [],
+      holidays: hol.results || [],
     });
   }
 
@@ -473,14 +569,17 @@ async function handleApi(request, env, path, segments) {
     const b = await request.json();
     const name = String(b.name || '').trim();
     if (!name) return err('Name required.', 400);
+    const pUser = makePortalUsername(name);
+    const pPass = makePortalPassword();
     const res = await env.DB.prepare(
-      `INSERT INTO employees (company_id, name, role_title, email, phone, branch_name, type) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO employees (company_id, name, role_title, email, phone, branch_name, type, portal_username, portal_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       auth.company_id, name, String(b.role_title || '').trim(), String(b.email || '').trim(),
-      String(b.phone || '').trim(), String(b.branch_name || '').trim(), String(b.type || 'Employee')
+      String(b.phone || '').trim(), String(b.branch_name || '').trim(), String(b.type || 'Employee'),
+      pUser, pPass
     ).run();
-    await logAudit(env, auth.company_id, null, auth.name, 'EMPLOYEE_ADDED', `${name} (${b.type || 'Employee'})`);
-    return json({ ok: true, id: res.meta.last_row_id }, 201);
+    await logAudit(env, auth.company_id, null, auth.name, 'EMPLOYEE_ADDED', `${name} (${b.type || 'Employee'}) · Portal ID: ${pUser}`);
+    return json({ ok: true, id: res.meta.last_row_id, portal_username: pUser, portal_password: pPass }, 201);
   }
   if (segments[0] === 'employees' && segments[1] && method === 'DELETE') {
     await env.DB.prepare(`DELETE FROM employees WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
@@ -540,8 +639,8 @@ async function handleApi(request, env, path, segments) {
           const isVendor = /(transport|logistics|llc|inc|ltd|pvt|corp|company|enterprises|traders|services|agency|motors|suppliers)/i.test(staffName) || Boolean(r.vendor_name);
           const eType = isVendor ? 'Vendor' : 'Employee';
           const er = await env.DB.prepare(
-            `INSERT INTO employees (company_id, name, email, branch_name, type) VALUES (?, ?, ?, ?, ?)`
-          ).bind(auth.company_id, staffName, String(r.owner_email || ''), brName, eType).run();
+            `INSERT INTO employees (company_id, name, email, branch_name, type, portal_username, portal_password) VALUES (?, ?, ?, ?, ?, ?, ?)`
+          ).bind(auth.company_id, staffName, String(r.owner_email || ''), brName, eType, makePortalUsername(staffName), makePortalPassword()).run();
           empId = er.meta.last_row_id;
           empMap.set(key, empId);
           empCount++;
@@ -728,6 +827,31 @@ async function handleApi(request, env, path, segments) {
       await logAudit(env, auth.company_id, app.item_id, auth.name, 'APPROVAL_REJECTED', String(b.review_note || 'Rejected'));
       return json({ ok: true, status: 'rejected' });
     }
+  }
+
+  // Company Holidays Notice Board CRUD
+  if (path === '/holidays' && method === 'POST') {
+    const b = await request.json();
+    const title = String(b.title || '').trim();
+    const start = String(b.start_date || '').trim();
+    const end = isValidDate(b.end_date) ? b.end_date : start;
+    if (!title || !isValidDate(start)) return err('Holiday title and valid date required.', 400);
+    const res = await env.DB.prepare(
+      `INSERT INTO holidays (company_id, title, start_date, end_date, notes) VALUES (?, ?, ?, ?, ?)`
+    ).bind(auth.company_id, title, start, end, String(b.notes || '').trim()).run();
+    await logAudit(env, auth.company_id, null, auth.name, 'HOLIDAY_ADDED', `${title} (${start})`);
+    await notify(env, auth.company_id, null, 'system', `Company Holiday: ${title}`, `${start}${end !== start ? ' to ' + end : ''} ${b.notes || ''}`);
+    return json({ ok: true, id: res.meta.last_row_id }, 201);
+  }
+  if (segments[0] === 'holidays' && segments[1] && method === 'DELETE') {
+    await env.DB.prepare(`DELETE FROM holidays WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    return json({ ok: true });
+  }
+
+  // Clear password-updated badge after admin reviews
+  if (segments[0] === 'employees' && segments[1] && segments[2] === 'ack-password' && method === 'POST') {
+    await env.DB.prepare(`UPDATE employees SET password_updated_at = NULL WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    return json({ ok: true });
   }
 
   if (path === '/notifications/read-all' && method === 'POST') {

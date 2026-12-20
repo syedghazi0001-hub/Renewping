@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '4.1.0';
+  const APP_VERSION = '5.0.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -14,7 +14,11 @@
     employees: [],
     approvals: [],
     notifications: [],
-    auditLogs: [],
+    holidays: [{ id: 1, title: 'Founder Day Off', start_date: todayIso(12), end_date: todayIso(12), notes: 'Company-declared extra holiday' }],
+      auditLogs: [],
+    holidays: [],
+    portalToken: localStorage.getItem('rp_v5_portal_token') || '',
+    portalData: null,
     activeView: 'dashboard',
     filterStatus: 'all',
     filterCat: 'all',
@@ -204,7 +208,7 @@
         { id: 2, name: 'Lahore Depot', location: 'Lahore' },
       ],
       employees: [
-        { id: 1, name: 'Ali Hassan', role_title: 'Fleet Driver', email: 'ali@ghazi.local', branch_name: 'Lahore Depot', type: 'Employee' },
+        { id: 1, name: 'Ali Hassan', role_title: 'Fleet Driver', email: 'ali@ghazi.local', branch_name: 'Lahore Depot', type: 'Employee', portal_username: 'ali-hassan', portal_password: 'RP-1234', password_note: '', password_updated_at: null },
       ],
       items: [
         {
@@ -255,6 +259,7 @@
           message: 'Ali Hassan submitted a renewal date for approval.', is_read: 0, created_at: new Date().toISOString(),
         },
       ],
+      holidays: [{ id: 1, title: 'Founder Day Off', start_date: todayIso(12), end_date: todayIso(12), notes: 'Company-declared extra holiday' }],
       auditLogs: [
         { id: 1, actor: 'Ali Hassan', action: 'APPROVAL_SUBMITTED', details: 'Submitted new permit expiry for review', created_at: new Date().toISOString() },
         { id: 2, actor: 'System', action: 'DEMO_READY', details: 'Interactive demo workspace loaded locally', created_at: new Date().toISOString() },
@@ -281,6 +286,7 @@
         approvals: STATE.approvals,
         notifications: STATE.notifications,
         auditLogs: STATE.auditLogs,
+        holidays: STATE.holidays,
         history: STATE.demoHistory,
         nextId: Date.now(),
       })
@@ -850,6 +856,7 @@
       STATE.approvals = demo.approvals;
       STATE.notifications = demo.notifications;
       STATE.auditLogs = demo.auditLogs;
+      STATE.holidays = demo.holidays || [];
       STATE.demoHistory = demo.history || {};
       showApp();
       return;
@@ -864,6 +871,7 @@
     STATE.approvals = res.approvals || [];
     STATE.notifications = res.notifications || [];
     STATE.auditLogs = res.auditLogs || [];
+    STATE.holidays = res.holidays || [];
     showApp();
   }
 
@@ -882,6 +890,7 @@
     STATE.approvals = res.approvals || [];
     STATE.notifications = res.notifications || [];
     STATE.auditLogs = res.auditLogs || [];
+    STATE.holidays = res.holidays || [];
     renderAll();
   }
 
@@ -937,6 +946,7 @@
     renderVendors();
     renderCategories();
     renderBranches();
+    renderHolidays();
     renderBudget();
     renderAudit();
     renderNotifications();
@@ -1169,20 +1179,29 @@
 
   function renderPersonCard(e, badgeCls) {
     const linkedCount = STATE.items.filter((it) => Number(it.employee_id) === Number(e.id)).length;
+    const pUser = e.portal_username || String(e.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const pPass = e.portal_password || '—';
+    const pwBadge = e.password_updated_at ? `<span class="badge badge-yellow" title="${esc(e.password_note || '')}">Password Updated</span>` : '';
     return `
-      <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-          <div>
-            <h3 style="margin-bottom:2px;">${esc(e.name)}</h3>
-            <div style="font-size:12px;color:var(--muted);">${esc(e.role_title || e.type)} ${e.branch_name ? '· ' + esc(e.branch_name) : ''}</div>
-          </div>
-          <span class="badge ${badgeCls}">${esc(e.type)}</span>
+      <div class="item-row">
+        <div>
+          <div class="item-title">${esc(e.name)} <span class="badge ${badgeCls}">${esc(e.type)}</span> ${pwBadge}</div>
+          <div class="item-meta">${esc(e.role_title || e.type)}${e.branch_name ? ' · ' + esc(e.branch_name) : ''}${e.phone ? ' · ' + esc(e.phone) : ''}${e.email ? ' · ' + esc(e.email) : ''}</div>
         </div>
-        <div style="font-size:12.5px;color:var(--muted);margin:12px 0;">
-          <div>${esc(e.email || 'No email')}${e.phone ? ' · ' + esc(e.phone) : ''}</div>
-          <div style="margin-top:4px;font-weight:600;color:var(--text);">${linkedCount} linked document(s)</div>
+        <div>
+          <div style="font-size:12px;color:var(--muted);">Portal ID</div>
+          <div style="font-weight:600;font-size:12.5px;">${esc(pUser)}</div>
         </div>
-        <button class="btn btn-danger btn-sm" data-action="del-emp" data-id="${e.id}">Remove</button>
+        <div>
+          <div style="font-size:12px;color:var(--muted);">Password</div>
+          <div style="font-weight:600;font-size:12.5px;">${esc(pPass)}</div>
+        </div>
+        <div><span class="badge badge-gray">${linkedCount} doc(s)</span></div>
+        <div class="row-actions">
+          <button class="btn btn-secondary btn-sm" data-action="person-detail" data-id="${e.id}">Details</button>
+          <button class="btn btn-secondary btn-sm" data-action="copy-login" data-id="${e.id}">Copy Login</button>
+          <button class="btn btn-danger btn-sm" data-action="del-emp" data-id="${e.id}">Del</button>
+        </div>
       </div>`;
   }
 
@@ -1246,6 +1265,89 @@
           })
           .join('')
       : `<div class="empty-state" style="padding:14px 0;">No branches yet.</div>`;
+  }
+
+
+  function renderHolidays() {
+    const el = $('holidays-list');
+    if (!el) return;
+    if (!STATE.holidays.length) {
+      el.innerHTML = `<div class="empty-state">No company holidays posted yet. Add one above to notify everyone.</div>`;
+      return;
+    }
+    el.innerHTML = STATE.holidays
+      .map((hl) => {
+        const s = hl.start_date;
+        const e = hl.end_date || s;
+        const days = Math.max(1, Math.round((new Date(e) - new Date(s)) / 86400000) + 1);
+        const left = daysLeft(s);
+        const badge = left < 0 ? `<span class="badge badge-gray">Past</span>` : left === 0 ? `<span class="badge badge-green">Today</span>` : `<span class="badge badge-blue">In ${left}d</span>`;
+        return `
+        <div class="item-row">
+          <div>
+            <div class="item-title">${esc(hl.title)} ${badge}</div>
+            <div class="item-meta">${esc(hl.notes || 'Company-declared holiday')}</div>
+          </div>
+          <div style="font-weight:600;font-size:13px;">${esc(s)}${e !== s ? ' → ' + esc(e) : ''}</div>
+          <div><span class="badge badge-green">${days} day(s)</span></div>
+          <div></div>
+          <div class="row-actions">
+            <button class="btn btn-danger btn-sm" data-action="del-holiday" data-id="${hl.id}">Remove</button>
+          </div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  function openPersonModal(empId) {
+    const e = STATE.employees.find((x) => Number(x.id) === Number(empId));
+    if (!e) return;
+    const docs = STATE.items.filter((it) => Number(it.employee_id) === Number(e.id));
+    const pUser = e.portal_username || String(e.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const loginUrl = `${window.location.origin}/?portal=1`;
+    $('pm-title').textContent = `${e.name} (${e.type})`;
+    $('pm-body').innerHTML = `
+      <div class="card" style="padding:14px;margin-bottom:14px;background:var(--surface-2);">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">Self-Service Portal Login</div>
+        <div style="font-size:13.5px;"><strong>Portal Link:</strong> <a href="${esc(loginUrl)}" target="_blank" style="color:var(--accent);text-decoration:underline;">${esc(loginUrl)}</a></div>
+        <div style="font-size:13.5px;margin-top:4px;"><strong>Username / ID:</strong> ${esc(pUser)} (or "${esc(e.name)}")</div>
+        <div style="font-size:13.5px;margin-top:4px;"><strong>Current Password:</strong> ${esc(e.portal_password || 'Not set')}</div>
+        ${e.password_note ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--amber-soft);color:var(--amber);font-size:12.5px;"><strong>Password Update Log:</strong> ${esc(e.password_note)}</div>` : ''}
+        ${e.password_updated_at ? `<button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px;" data-action="ack-pw" data-id="${e.id}">Mark Password Alert Reviewed</button>` : ''}
+      </div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Assigned Documents (${docs.length})</div>
+      ${docs.length ? docs.map((d) => `<div style="padding:8px 0;border-bottom:1px solid var(--border);font-size:13px;display:flex;justify-content:space-between;"><span>${esc(d.title)}</span><span style="color:var(--muted);">Due ${esc(d.expiry_date)}</span></div>`).join('') : '<div style="font-size:12.5px;color:var(--muted);">No documents linked yet.</div>'}
+    `;
+    openModal('person-modal');
+  }
+
+  function showPortalView(data) {
+    STATE.portalData = data;
+    $('auth-view').classList.add('hidden');
+    $('app-view').classList.add('hidden');
+    $('magic-view').classList.add('hidden');
+    $('portal-view').classList.remove('hidden');
+    $('portal-user-name').textContent = `${data.profile.name} (${data.profile.type})`;
+    $('portal-company-name').textContent = `${data.profile.company_name} · Portal ID: ${data.profile.portal_username}`;
+
+    const hols = data.holidays || [];
+    $('portal-holidays-list').innerHTML = hols.length
+      ? hols.map((hl) => `<div style="padding:6px 0;border-bottom:1px solid var(--border);"><strong>${esc(hl.title)}</strong> — ${esc(hl.start_date)} ${hl.notes ? '<br/><small>' + esc(hl.notes) + '</small>' : ''}</div>`).join('')
+      : 'No upcoming company holidays posted.';
+
+    const items = data.items || [];
+    $('portal-items-list').innerHTML = items.length
+      ? items.map((it) => {
+          const st = statusOf(it);
+          return `<div class="item-row">
+            <div><div class="item-title">${esc(it.title)}</div><div class="item-meta">${esc(it.category)} · ${esc(it.entity_name || '')}</div></div>
+            <div><strong>${esc(it.expiry_date)}</strong></div>
+            <div><span class="badge ${st.cls}">${esc(st.label)}</span></div>
+            <div></div>
+            <div class="row-actions"><button class="btn btn-accent btn-sm" data-action="portal-renew" data-id="${it.id}">Submit Renewal</button></div>
+          </div>`;
+        }).join('')
+      : '<div class="empty-state">No documents are currently assigned to you.</div>';
   }
 
   function renderBudget() {
@@ -1524,17 +1626,64 @@
   // ── Event Wiring ──
   function wireEvents() {
     // Auth Tabs
-    $('tab-login').addEventListener('click', () => {
-      $('tab-login').classList.add('active');
-      $('tab-signup').classList.remove('active');
-      $('login-form').classList.remove('hidden');
-      $('signup-form').classList.add('hidden');
+    const setAuthTab = (tab) => {
+      ['login', 'signup', 'portal'].forEach((t) => {
+        $(`tab-${t}`).classList.toggle('active', t === tab);
+        const frm = t === 'portal' ? $('portal-login-form') : $(`${t}-form`);
+        frm?.classList.toggle('hidden', t !== tab);
+      });
+    };
+    $('tab-login').addEventListener('click', () => setAuthTab('login'));
+    $('tab-signup').addEventListener('click', () => setAuthTab('signup'));
+    $('tab-portal').addEventListener('click', () => setAuthTab('portal'));
+
+    // Portal login / logout / change password / submit renewal
+    $('portal-login-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const res = await api('/portal/login', {
+          method: 'POST',
+          body: JSON.stringify({ username: $('portal-username').value.trim(), password: $('portal-password').value.trim() }),
+        });
+        STATE.portalToken = res.token;
+        localStorage.setItem('rp_v5_portal_token', res.token);
+        showPortalView(res);
+      } catch (err) { toast(err.message); }
     });
-    $('tab-signup').addEventListener('click', () => {
-      $('tab-signup').classList.add('active');
-      $('tab-login').classList.remove('active');
-      $('signup-form').classList.remove('hidden');
-      $('login-form').classList.add('hidden');
+    $('portal-logout-btn')?.addEventListener('click', () => {
+      STATE.portalToken = '';
+      localStorage.removeItem('rp_v5_portal_token');
+      $('portal-view').classList.add('hidden');
+      showAuth();
+      setAuthTab('portal');
+    });
+    $('portal-pw-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const res = await fetch('/api/portal/change-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${STATE.portalToken}` },
+          body: JSON.stringify({ new_password: $('portal-new-pw').value.trim() }),
+        }).then((r) => r.json());
+        if (!res.ok) throw new Error(res.error || 'Could not update password.');
+        STATE.portalToken = res.token;
+        localStorage.setItem('rp_v5_portal_token', res.token);
+        $('portal-new-pw').value = '';
+        toast('Password updated! Admin has been notified.');
+      } catch (err) { toast(err.message); }
+    });
+    $('portal-renew-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const res = await fetch('/api/portal/submit-renewal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${STATE.portalToken}` },
+          body: JSON.stringify({ item_id: $('pr-item-id').value, expiry_date: $('pr-expiry').value, notes: $('pr-notes').value }),
+        }).then((r) => r.json());
+        if (!res.ok) throw new Error(res.error || 'Submit failed.');
+        closeModal('portal-renew-modal');
+        toast('Submitted! Waiting for admin approval.');
+      } catch (err) { toast(err.message); }
     });
 
     $('login-form').addEventListener('submit', async (e) => {
@@ -1822,6 +1971,47 @@
           }
           renderNotifications();
         } catch (err) { toast(err.message); }
+      }
+      if (action === 'person-detail') return openPersonModal(id);
+      if (action === 'copy-login') {
+        const em = STATE.employees.find((x) => Number(x.id) === id);
+        if (em) {
+          const pUser = em.portal_username || String(em.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+          const txt = `Portal: ${window.location.origin}/?portal=1\nID: ${pUser}\nPassword: ${em.portal_password || '—'}`;
+          navigator.clipboard?.writeText(txt);
+          toast(`Copied login for ${em.name}!`);
+        }
+      }
+      if (action === 'ack-pw') {
+        try {
+          if (STATE.mode === 'demo') {
+            const em = STATE.employees.find((x) => Number(x.id) === id);
+            if (em) em.password_updated_at = null;
+          } else {
+            await api(`/employees/${id}/ack-password`, { method: 'POST' });
+          }
+          closeModal('person-modal');
+          await refreshWorkspace();
+          toast('Alert marked reviewed');
+        } catch (err) { toast(err.message); }
+      }
+      if (action === 'del-holiday') {
+        try {
+          if (STATE.mode === 'demo') STATE.holidays = STATE.holidays.filter((x) => Number(x.id) !== id);
+          else await api(`/holidays/${id}`, { method: 'DELETE' });
+          await refreshWorkspace();
+          toast('Holiday removed');
+        } catch (err) { toast(err.message); }
+      }
+      if (action === 'portal-renew') {
+        const it = STATE.portalData?.items?.find((x) => Number(x.id) === id);
+        if (it) {
+          $('pr-item-id').value = it.id;
+          $('pr-title').textContent = `Renew: ${it.title}`;
+          $('pr-expiry').value = todayIso(365);
+          $('pr-notes').value = '';
+          openModal('portal-renew-modal');
+        }
       }
       if (action === 'del-branch') {
         try {
@@ -2119,7 +2309,29 @@
       } catch (err) { toast(err.message); }
     });
 
-    // Bulk CSV Import
+    // Company Holidays Notice Board form
+    $('holiday-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        title: $('hol-title').value.trim(),
+        start_date: $('hol-start').value,
+        end_date: $('hol-end').value || $('hol-start').value,
+        notes: $('hol-notes').value.trim(),
+      };
+      try {
+        if (STATE.mode === 'demo') {
+          STATE.holidays.push({ id: Date.now(), ...payload });
+          addDemoAudit('HOLIDAY_ADDED', payload.title);
+        } else {
+          await api('/holidays', { method: 'POST', body: JSON.stringify(payload) });
+        }
+        $('holiday-form').reset();
+        await refreshWorkspace();
+        toast('Company holiday posted!');
+      } catch (err) { toast(err.message); }
+    });
+
+        // Bulk CSV Import
     $('csv-sample-btn')?.addEventListener('click', () => {
       const sample = [
         'title,category,expiry_date,entity_name,renewal_cost,branch_name,staff_name,vendor_name,notice_date,grace_date,deadline_type,owner_email,notes',
@@ -2324,6 +2536,17 @@
 
     if (STATE.magicToken) {
       initMagicView();
+      return;
+    }
+    if (new URLSearchParams(window.location.search).get('portal') === '1') {
+      if (STATE.portalToken) {
+        try {
+          const pr = await fetch('/api/portal/me', { headers: { Authorization: `Bearer ${STATE.portalToken}` } }).then((r) => r.json());
+          if (pr.ok) { showPortalView(pr); return; }
+        } catch {}
+      }
+      showAuth();
+      $('tab-portal')?.click();
       return;
     }
 

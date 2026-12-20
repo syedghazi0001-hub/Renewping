@@ -103,7 +103,49 @@
     }
   }
 
-  function money(n) {
+  function parseCustomFields(raw) {
+    if (Array.isArray(raw)) return raw;
+    try {
+      const parsed = JSON.parse(raw || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function renderCustomFieldInputs(fields = []) {
+    const wrap = $('custom-fields-wrap');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    fields.forEach((f) => addCustomFieldRow(f.label || '', f.value || ''));
+  }
+
+  function addCustomFieldRow(label = '', value = '') {
+    const wrap = $('custom-fields-wrap');
+    if (!wrap) return;
+    const row = document.createElement('div');
+    row.className = 'cf-row';
+    row.innerHTML = `
+      <input type="text" class="cf-label" placeholder="Field (e.g. License No)" value="${esc(label)}" />
+      <input type="text" class="cf-value" placeholder="Value (e.g. HVP-2025-99304)" value="${esc(value)}" />
+      <button type="button" class="btn btn-danger btn-sm" title="Remove">×</button>`;
+    row.querySelector('button').addEventListener('click', () => row.remove());
+    wrap.appendChild(row);
+  }
+
+  function collectCustomFields() {
+    const wrap = $('custom-fields-wrap');
+    if (!wrap) return [];
+    const out = [];
+    wrap.querySelectorAll('.cf-row').forEach((row) => {
+      const label = row.querySelector('.cf-label')?.value.trim();
+      const value = row.querySelector('.cf-value')?.value.trim();
+      if (label && value) out.push({ label, value });
+    });
+    return out;
+  }
+
+    function money(n) {
     const num = Number(n || 0);
     return '$' + num.toLocaleString('en-US', { maximumFractionDigits: 2 });
   }
@@ -438,40 +480,275 @@
     return { best: unique[0].iso, all: unique };
   }
 
-  async function handleOcrFile(file, statusEl, targetDateInput, targetTitleInput, targetFileInput) {
+  function extractLabeledValue(lines, labelRegex) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const m = line.match(labelRegex);
+      if (m) {
+        const after = line.slice(m.index + m[0].length).replace(/^[:#\-\s|]+/, '').trim();
+        if (after.length >= 2) return after;
+        if (lines[i + 1] && lines[i + 1].trim().length >= 2) return lines[i + 1].trim();
+      }
+    }
+    return '';
+  }
+
+  function extractSingleDate(str) {
+    if (!str) return null;
+    const t = normalizeOcrNoise(str);
+    let m = t.match(/\b(20\d{2})[-\/.](0?[1-9]|1[0-2])[-\/.](0?[1-9]|[12]\d|3[01])\b/);
+    if (m) {
+      const iso = `${m[1]}-${pad2(m[2])}-${pad2(m[3])}`;
+      if (isValidDate(iso)) return iso;
+    }
+    m = t.match(/\b(0?[1-9]|[12]\d|3[01])[-\/.](0?[1-9]|1[0-2])[-\/.](20\d{2})\b/);
+    if (m) {
+      const iso = `${m[3]}-${pad2(m[2])}-${pad2(m[1])}`;
+      if (isValidDate(iso)) return iso;
+    }
+    m = t.match(/\b(0?[1-9]|[12]\d|3[01])\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+(20\d{2})\b/i);
+    if (m && MONTH_MAP[m[2].toLowerCase()]) {
+      const iso = `${m[3]}-${pad2(MONTH_MAP[m[2].toLowerCase()])}-${pad2(m[1])}`;
+      if (isValidDate(iso)) return iso;
+    }
+    m = t.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+(0?[1-9]|[12]\d|3[01]),?\s+(20\d{2})\b/i);
+    if (m && MONTH_MAP[m[1].toLowerCase()]) {
+      const iso = `${m[3]}-${pad2(MONTH_MAP[m[1].toLowerCase()])}-${pad2(m[2])}`;
+      if (isValidDate(iso)) return iso;
+    }
+    return null;
+  }
+
+  function parseSmartDocument(rawText) {
+    const cleanedText = normalizeOcrNoise(rawText);
+    const lines = cleanedText.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+    const fullLower = cleanedText.toLowerCase();
+
+    // 1. Title
+    let title = extractLabeledValue(lines, /(?:document\s*title|doc\.?\s*title|permit\s*name|certificate\s*title|policy\s*name|title)\s*[:\-]?/i);
+    if (!title) {
+      title = lines.find((l) => l.length >= 6 && l.length <= 58 && /[a-zA-Z]{4}/.test(l) && !/(authority|valid for|page \d)/i.test(l)) || '';
+    }
+    title = title.replace(/[^a-zA-Z0-9\s\-&()\/.,#]/g, '').trim();
+
+    // 2. Expiry / Notice / Grace / Issued Dates
+    const expiryRes = extractBestExpiryDate(cleanedText);
+    const noticeRaw = extractLabeledValue(lines, /(?:notice\s*date|notice\s*period|review\s*date|remind\s*on)\s*[:\-]?/i);
+    const graceRaw = extractLabeledValue(lines, /(?:grace\s*period\s*end|grace\s*end|grace\s*date|grace\s*until)\s*[:\-]?/i);
+    const issuedRaw = extractLabeledValue(lines, /(?:issued\s*date|issue\s*date|date\s*of\s*issue|issued\s*on)\s*[:\-]?/i);
+
+    const notice_date = extractSingleDate(noticeRaw);
+    const grace_date = extractSingleDate(graceRaw);
+    const issued_date = extractSingleDate(issuedRaw);
+
+    // 3. Entity / Vehicle / Asset / Plate
+    let entity_name = extractLabeledValue(lines, /(?:vehicle\s*[\/|l]\s*asset|vehicle\s*no\.?|vehicle|truck\s*no\.?|truck|asset\s*id|asset|plate\s*no\.?|plate|registration\s*no\.?|unit\s*#?)\s*[:\-]?/i);
+    if (!entity_name) {
+      const vehMatch = cleanedText.match(/\b((?:Truck|Vehicle|Van|Bus|Unit|Fleet|Rig|Container|Forklift|Car)\s*(?:#|No\.?|ID)?\s*[A-Z0-9\-]+(?:\s*\([^)]{2,20}\))?)/i);
+      if (vehMatch) entity_name = vehMatch[1].trim();
+    }
+
+    // 4. Holder / Vendor / Owner
+    const holder_name = extractLabeledValue(lines, /(?:holder\s*[\/|l]\s*vendor|policy\s*holder|holder|vendor|issued\s*to|contractor|applicant|insured|owner\s*name)\s*[:\-]?/i);
+
+    // 5. License / Policy / Permit Reference No
+    const ref_no = extractLabeledValue(lines, /(?:license\s*no\.?|licence\s*no\.?|permit\s*no\.?|policy\s*no\.?|policy\s*#|certificate\s*no\.?|cert\.?\s*no\.?|ref(?:erence)?\s*(?:no\.?|#)|contract\s*(?:id|no\.?)|registration\s*#)\s*[:\-]?/i);
+
+    // 6. Renewal Cost / Amount / Fee
+    let renewal_cost = null;
+    const costLine = extractLabeledValue(lines, /(?:renewal\s*cost|renewal\s*fee|annual\s*fee|total\s*amount|amount\s*due|policy\s*premium|fee|cost|price|amount)\s*[:\-]?/i);
+    const costSources = [costLine, cleanedText];
+    for (const src of costSources) {
+      if (!src) continue;
+      const cm = src.match(/(?:USD|PKR|EUR|GBP|CAD|AUD|Rs\.?|\$|£|€)\s*([\d,]+(?:\.\d{1,2})?)/i)
+        || (src === costLine ? src.match(/([\d,]+(?:\.\d{1,2})?)\s*(?:USD|PKR|EUR|GBP|CAD|AUD|Rs\.?)?/i) : null);
+      if (cm) {
+        const val = parseFloat(cm[1].replace(/,/g, ''));
+        if (!Number.isNaN(val) && val > 0 && val < 10000000) {
+          renewal_cost = val;
+          break;
+        }
+      }
+    }
+
+    // 7. Email
+    const emailMatch = cleanedText.match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/);
+    const owner_email = emailMatch ? emailMatch[0].toLowerCase() : '';
+
+    // 8. Category auto-detection (matches workspace categories + keywords)
+    let category = '';
+    const catKeywords = [
+      { keys: ['permit', 'safety permit', 'excise', 'clearance'], match: 'Permit' },
+      { keys: ['insurance', 'policy', 'coverage', 'premium', 'underwriter'], match: 'Insurance' },
+      { keys: ['license', 'licence', 'operating license', 'driver'], match: 'License' },
+      { keys: ['contract', 'agreement', 'lease', 'msa', 'sla'], match: 'Contract' },
+      { keys: ['domain', 'ssl', 'tls', 'dns', 'hosting'], match: 'Domain / SSL' },
+      { keys: ['certification', 'certificate', 'iso', 'noc', 'fire safety', 'inspection'], match: 'Certification' },
+    ];
+    for (const c of STATE.categories) {
+      if (fullLower.includes(c.name.toLowerCase())) {
+        category = c.name;
+        break;
+      }
+    }
+    if (!category) {
+      const targetText = `${title} ${cleanedText}`.toLowerCase();
+      for (const ck of catKeywords) {
+        if (ck.keys.some((k) => targetText.includes(k))) {
+          const found = STATE.categories.find((c) => c.name.toLowerCase() === ck.match.toLowerCase());
+          category = found ? found.name : ck.match;
+          break;
+        }
+      }
+    }
+
+    // 9. Deadline type (Hard vs Soft)
+    const hardPattern = /(license|licence|permit|insurance|safety|legal|fine|compliance|authority|govt|government|noc|visa|passport|tax|vehicle|commercial|regulatory)/i;
+    const softPattern = /(internal|subscription|newsletter|domain|review|optional|marketing|software)/i;
+    let deadline_type = 'hard';
+    if (hardPattern.test(`${title} ${cleanedText}`)) deadline_type = 'hard';
+    else if (softPattern.test(`${title} ${cleanedText}`)) deadline_type = 'soft';
+
+    // 10. Custom Fields extracted automatically
+    const custom_fields = [];
+    if (ref_no) custom_fields.push({ label: 'License / Ref No', value: ref_no });
+    if (holder_name) custom_fields.push({ label: 'Holder / Vendor', value: holder_name });
+    if (issued_date) custom_fields.push({ label: 'Issued Date', value: issued_date });
+
+    // 11. Match existing employee if mentioned
+    let employee_id = '';
+    if (STATE.employees.length) {
+      for (const e of STATE.employees) {
+        if (
+          (holder_name && holder_name.toLowerCase().includes(e.name.toLowerCase())) ||
+          (owner_email && e.email && owner_email === e.email.toLowerCase()) ||
+          fullLower.includes(e.name.toLowerCase())
+        ) {
+          employee_id = String(e.id);
+          break;
+        }
+      }
+    }
+
+    // 12. Concise notes summary
+    const noteParts = [];
+    if (ref_no) noteParts.push(`Ref: ${ref_no}`);
+    if (holder_name) noteParts.push(`Holder: ${holder_name}`);
+    if (issued_date) noteParts.push(`Issued: ${issued_date}`);
+
+    return {
+      title,
+      category,
+      entity_name,
+      holder_name,
+      ref_no,
+      notice_date,
+      expiry_date: expiryRes.best,
+      all_dates_count: expiryRes.all.length,
+      grace_date,
+      issued_date,
+      renewal_cost,
+      owner_email,
+      deadline_type,
+      employee_id,
+      custom_fields,
+      notes: noteParts.join(' | '),
+    };
+  }
+
+  async function handleOcrFile(file, statusEl, targetDateInput, targetTitleInput, targetFileInput, isFullForm = false) {
     if (!file) return;
     if (targetFileInput) targetFileInput.value = file.name;
 
     statusEl.classList.remove('hidden', 'ok', 'warn');
     if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
       statusEl.classList.add('warn');
-      statusEl.textContent = `PDF attached (${file.name}). For instant browser OCR, upload a photo/PNG/JPG — or enter the expiry date manually below.`;
+      statusEl.textContent = `PDF attached (${file.name}). For instant browser OCR, upload a photo/PNG/JPG — or enter fields manually below.`;
       return;
     }
 
-    statusEl.textContent = 'Enhancing blurry photo (upscale + contrast + sharpen)...';
+    statusEl.textContent = 'Enhancing blurry photo (2x upscale + contrast stretch + sharpen)...';
     try {
       const canvas = await preprocessImageForOcr(file);
-      statusEl.textContent = 'Loading free browser OCR engine (Tesseract.js)...';
+      statusEl.textContent = 'Loading lightweight browser OCR engine ($0 server load)...';
       const Tesseract = await loadTesseract();
-      statusEl.textContent = 'Reading text & filtering Issued vs Expiry dates...';
+      statusEl.textContent = 'Reading document & auto-filling all detected fields...';
       const { data } = await Tesseract.recognize(canvas, 'eng');
       const rawText = data?.text || '';
-      const result = extractBestExpiryDate(rawText);
+      const parsed = parseSmartDocument(rawText);
+      const filled = [];
 
-      if (result.best) {
-        if (targetDateInput) targetDateInput.value = result.best;
-        statusEl.classList.add('ok');
-        const extra = result.all.length > 1 ? ` (filtered from ${result.all.length} dates found)` : '';
-        statusEl.textContent = `OCR detected Expiry Date: ${result.best}${extra}. Please verify before saving.`;
-      } else {
-        statusEl.classList.add('warn');
-        statusEl.textContent = 'Photo scanned, but no clear expiry date was detected. Try closer lighting or enter manually.';
+      if (parsed.expiry_date && targetDateInput) {
+        targetDateInput.value = parsed.expiry_date;
+        filled.push(`Expiry: ${parsed.expiry_date}`);
+      }
+      if (parsed.title && targetTitleInput) {
+        targetTitleInput.value = parsed.title;
+        filled.push('Title');
       }
 
-      if (targetTitleInput && !targetTitleInput.value.trim()) {
-        const line = rawText.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length >= 6 && l.length <= 56 && /[a-zA-Z]{4}/.test(l));
-        if (line) targetTitleInput.value = line.replace(/[^a-zA-Z0-9\s\-&()\/]/g, '').trim();
+      if (isFullForm) {
+        if (parsed.category) {
+          const sel = $('item-category');
+          if (!Array.from(sel.options).some((o) => o.value === parsed.category)) {
+            const opt = document.createElement('option');
+            opt.value = parsed.category;
+            opt.textContent = parsed.category;
+            sel.appendChild(opt);
+          }
+          sel.value = parsed.category;
+          filled.push(`Category: ${parsed.category}`);
+        }
+        if (parsed.entity_name) {
+          $('item-entity').value = parsed.entity_name;
+          filled.push('Entity/Asset');
+        }
+        if (parsed.notice_date) {
+          $('item-notice').value = parsed.notice_date;
+          filled.push(`Notice: ${parsed.notice_date}`);
+        }
+        if (parsed.grace_date) {
+          $('item-grace').value = parsed.grace_date;
+          filled.push('Grace Date');
+        }
+        if (parsed.renewal_cost !== null) {
+          $('item-cost').value = parsed.renewal_cost;
+          filled.push(`Cost: $${parsed.renewal_cost}`);
+        }
+        if (parsed.deadline_type) {
+          $('item-type').value = parsed.deadline_type;
+          filled.push(`Type: ${parsed.deadline_type.toUpperCase()}`);
+        }
+        if (parsed.owner_email) {
+          $('item-owner-email').value = parsed.owner_email;
+          filled.push('Owner Email');
+        }
+        if (parsed.employee_id) {
+          $('item-employee').value = parsed.employee_id;
+          filled.push('Staff Linked');
+        }
+        if (parsed.notes && !$('item-notes').value.trim()) {
+          $('item-notes').value = parsed.notes;
+          filled.push('Notes');
+        }
+        if (parsed.custom_fields.length) {
+          const existing = collectCustomFields();
+          const merged = [...existing];
+          parsed.custom_fields.forEach((cf) => {
+            if (!merged.some((x) => x.label.toLowerCase() === cf.label.toLowerCase())) merged.push(cf);
+          });
+          renderCustomFieldInputs(merged);
+          filled.push(`${parsed.custom_fields.length} Custom Field(s)`);
+        }
+      }
+
+      if (filled.length) {
+        statusEl.classList.add('ok');
+        const chips = filled.map((x) => `<span class="ocr-chip">${esc(x)}</span>`).join('');
+        statusEl.innerHTML = `<strong>Smart OCR auto-filled ${filled.length} field(s):</strong><div class="ocr-chips">${chips}</div><div style="font-size:11px;margin-top:4px;opacity:.85;">Review values quickly before saving.</div>`;
+      } else {
+        statusEl.classList.add('warn');
+        statusEl.textContent = 'Photo scanned, but no clear fields were detected. Try closer lighting or fill manually.';
       }
     } catch (err) {
       statusEl.classList.add('warn');
@@ -978,6 +1255,9 @@
       $('item-cost').value = item.renewal_cost ?? '';
       $('item-owner-email').value = item.owner_email || '';
       $('item-notes').value = item.notes || '';
+      renderCustomFieldInputs(parseCustomFields(item.custom_fields_json));
+    } else {
+      renderCustomFieldInputs([]);
     }
     openModal('item-modal');
   }
@@ -1002,6 +1282,10 @@
 
     $('renew-new-date').value = todayIso(365);
     $('renew-new-cost').value = item.renewal_cost || 0;
+    const cfs = parseCustomFields(item.custom_fields_json);
+    $('detail-custom-fields').innerHTML = cfs.length
+      ? `<h4 style="font-size:13px;font-weight:700;margin-bottom:6px;">Custom Fields</h4><div class="cf-badge-list">${cfs.map((c) => `<span class="cf-pill"><strong>${esc(c.label)}:</strong> ${esc(c.value)}</span>`).join('')}</div>`
+      : '';
     renderChecklist(item);
 
     const histEl = $('detail-history');
@@ -1060,6 +1344,10 @@
     } else {
       await api(`/items/${item.id}/checklist`, { method: 'PUT', body: JSON.stringify({ checklist: list }) });
     }
+    const cfs = parseCustomFields(item.custom_fields_json);
+    $('detail-custom-fields').innerHTML = cfs.length
+      ? `<h4 style="font-size:13px;font-weight:700;margin-bottom:6px;">Custom Fields</h4><div class="cf-badge-list">${cfs.map((c) => `<span class="cf-pill"><strong>${esc(c.label)}:</strong> ${esc(c.value)}</span>`).join('')}</div>`
+      : '';
     renderChecklist(item);
     renderItems();
   }
@@ -1227,6 +1515,7 @@
 
     // Topbar actions
     $('add-item-btn').addEventListener('click', () => openItemModal(null));
+    $('add-cf-btn')?.addEventListener('click', () => addCustomFieldRow('', ''));
     $('bell-btn').addEventListener('click', () => $('notif-drawer').classList.toggle('hidden'));
     $('mark-read-btn').addEventListener('click', async () => {
       if (STATE.mode === 'demo') {
@@ -1241,7 +1530,7 @@
 
     // Exports
     $('csv-btn').addEventListener('click', () => {
-      const header = ['title', 'category', 'branch_name', 'entity_name', 'expiry_date', 'deadline_type', 'renewal_cost', 'owner_email'];
+      const header = ['title', 'category', 'branch_name', 'entity_name', 'notice_date', 'expiry_date', 'grace_date', 'deadline_type', 'renewal_cost', 'owner_email', 'notes', 'custom_fields_json'];
       const rows = STATE.items.map((it) =>
         header.map((k) => `"${String(it[k] ?? '').replace(/"/g, '""')}"`).join(',')
       );
@@ -1410,10 +1699,10 @@
     drop.addEventListener('drop', (e) => {
       e.preventDefault();
       drop.classList.remove('drag');
-      if (e.dataTransfer.files[0]) handleOcrFile(e.dataTransfer.files[0], $('ocr-status'), $('item-expiry'), $('item-title'), $('item-file-name'));
+      if (e.dataTransfer.files[0]) handleOcrFile(e.dataTransfer.files[0], $('ocr-status'), $('item-expiry'), $('item-title'), $('item-file-name'), true);
     });
     fileInput.addEventListener('change', (e) => {
-      if (e.target.files[0]) handleOcrFile(e.target.files[0], $('ocr-status'), $('item-expiry'), $('item-title'), $('item-file-name'));
+      if (e.target.files[0]) handleOcrFile(e.target.files[0], $('ocr-status'), $('item-expiry'), $('item-title'), $('item-file-name'), true);
     });
 
     // OCR Dropzone (Public Magic View)
@@ -1463,6 +1752,7 @@
         renewal_cost: Number($('item-cost').value || 0),
         owner_email: $('item-owner-email').value.trim(),
         notes: $('item-notes').value.trim(),
+        custom_fields: collectCustomFields(),
         file_name: $('item-file-name').value || null,
       };
       const btn = e.target.querySelector('button[type="submit"]');
@@ -1471,11 +1761,11 @@
           if (STATE.mode === 'demo') {
             if (id) {
               const idx = STATE.items.findIndex((x) => Number(x.id) === Number(id));
-              if (idx >= 0) STATE.items[idx] = { ...STATE.items[idx], ...payload };
+              if (idx >= 0) STATE.items[idx] = { ...STATE.items[idx], ...payload, custom_fields_json: JSON.stringify(payload.custom_fields || []) };
               addDemoAudit('ITEM_UPDATED', payload.title);
             } else {
               if (STATE.items.length >= STATE.user.item_limit) throw new Error(`Demo limit (${STATE.user.item_limit} items) reached.`);
-              STATE.items.push({ id: Date.now(), checklist_json: '[]', ...payload });
+              STATE.items.push({ id: Date.now(), checklist_json: '[]', custom_fields_json: JSON.stringify(payload.custom_fields || []), ...payload });
               addDemoAudit('ITEM_CREATED', payload.title);
             }
           } else {
@@ -1636,8 +1926,24 @@
         if (row.title && isValidDate(row.expiry_date)) valid.push(row);
         else bad++;
       }
+      const exCats = new Set(STATE.categories.map((c) => c.name.toLowerCase()));
+      const exBrs = new Set(STATE.branches.map((b) => b.name.toLowerCase()));
+      const exEmps = new Set(STATE.employees.map((em) => em.name.toLowerCase()));
+      const newCats = new Set();
+      const newBrs = new Set();
+      const newEmps = new Set();
+      valid.forEach((r) => {
+        if (r.category && !exCats.has(r.category.toLowerCase())) newCats.add(r.category);
+        if (r.branch_name && !exBrs.has(r.branch_name.toLowerCase())) newBrs.add(r.branch_name);
+        const sn = r.staff_name || r.employee_name || r.owner_name || '';
+        if (sn && !exEmps.has(sn.toLowerCase())) newEmps.add(sn);
+      });
       STATE.csvRows = valid;
-      $('csv-preview').textContent = `Found ${valid.length} valid row(s)${bad ? `, ${bad} invalid skipped` : ''}.`;
+      const autoNotes = [];
+      if (newCats.size) autoNotes.push(`+${newCats.size} new category`);
+      if (newBrs.size) autoNotes.push(`+${newBrs.size} new branch`);
+      if (newEmps.size) autoNotes.push(`+${newEmps.size} new staff`);
+      $('csv-preview').innerHTML = `<strong>${valid.length} valid row(s)</strong>${bad ? `, ${bad} invalid skipped` : ''}${autoNotes.length ? `<div style="margin-top:4px;color:var(--accent);font-weight:600;">Auto-create: ${autoNotes.join(' · ')}</div>` : ''}`;
       $('csv-confirm-btn').disabled = valid.length === 0;
     });
     $('csv-confirm-btn').addEventListener('click', async () => {
@@ -1645,27 +1951,59 @@
       await withLoading(btn, 'Importing...', async () => {
         try {
           if (STATE.mode === 'demo') {
-            let imp = 0;
+            let imp = 0, cb = 0, cc = 0, ce = 0;
             for (const r of STATE.csvRows) {
               if (STATE.items.length >= STATE.user.item_limit) break;
+              const catName = (r.category || 'License').trim();
+              if (catName && !STATE.categories.some((c) => c.name.toLowerCase() === catName.toLowerCase())) {
+                STATE.categories.push({ id: Date.now() + cc + 100, name: catName, color: '#059669' });
+                cc++;
+              }
+              const brName = (r.branch_name || '').trim();
+              if (brName && !STATE.branches.some((b) => b.name.toLowerCase() === brName.toLowerCase())) {
+                STATE.branches.push({ id: Date.now() + cb + 200, name: brName, location: '' });
+                cb++;
+              }
+              let empId = null;
+              const sn = (r.staff_name || r.employee_name || r.owner_name || '').trim();
+              if (sn) {
+                const found = STATE.employees.find((em) => em.name.toLowerCase() === sn.toLowerCase());
+                if (found) empId = found.id;
+                else if (STATE.employees.length < (STATE.user.employee_limit || 1)) {
+                  empId = Date.now() + ce + 300;
+                  STATE.employees.push({ id: empId, name: sn, email: r.owner_email || '', branch_name: brName, type: 'Employee' });
+                  ce++;
+                }
+              }
               STATE.items.push({
                 id: Date.now() + imp,
                 title: r.title,
-                category: r.category || 'License',
+                category: catName,
                 expiry_date: r.expiry_date,
+                notice_date: isValidDate(r.notice_date) ? r.notice_date : null,
+                grace_date: isValidDate(r.grace_date) ? r.grace_date : null,
                 entity_name: r.entity_name || '',
+                employee_id: empId,
+                owner_email: r.owner_email || '',
                 renewal_cost: Number(r.renewal_cost || 0),
-                branch_name: r.branch_name || '',
-                deadline_type: 'hard',
+                branch_name: brName,
+                deadline_type: String(r.deadline_type || '').toLowerCase() === 'soft' ? 'soft' : 'hard',
+                notes: r.notes || '',
                 checklist_json: '[]',
+                custom_fields_json: '[]',
               });
               imp++;
             }
-            addDemoAudit('BULK_IMPORT', `Imported ${imp} rows`);
-            toast(`Imported ${imp} row(s)`);
+            addDemoAudit('BULK_IMPORT', `Imported ${imp}, +${cb} branches, +${cc} cats, +${ce} staff`);
+            toast(`Imported ${imp} row(s) · +${cb} branch, +${cc} cat, +${ce} staff`);
           } else {
             const res = await api('/items/bulk', { method: 'POST', body: JSON.stringify({ rows: STATE.csvRows }) });
-            toast(`Imported ${res.imported}, skipped ${res.skipped}`);
+            const extras = [];
+            if (res.created_branches) extras.push(`+${res.created_branches} branch`);
+            if (res.created_categories) extras.push(`+${res.created_categories} cat`);
+            if (res.created_employees) extras.push(`+${res.created_employees} staff`);
+            if (res.emp_limit_skipped) extras.push(`${res.emp_limit_skipped} staff hit plan limit`);
+            toast(`Imported ${res.imported}${extras.length ? ' · ' + extras.join(', ') : ''}`);
           }
           closeModal('csv-modal');
           await refreshWorkspace();

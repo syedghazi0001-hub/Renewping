@@ -169,7 +169,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '3.0.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '3.1.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -418,33 +418,79 @@ async function handleApi(request, env, path, segments) {
     return json({ ok: true });
   }
 
-  // Items Bulk CSV Import
+  // Items Bulk CSV Import (auto-creates missing categories, branches & staff within plan limits)
   if (path === '/items/bulk' && method === 'POST') {
     const b = await request.json();
     const rows = Array.isArray(b.rows) ? b.rows : [];
-    const cntRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM items WHERE company_id = ?`).bind(auth.company_id).first();
+    const [cntRow, catRows, brRows, empRows] = await Promise.all([
+      env.DB.prepare(`SELECT COUNT(*) AS cnt FROM items WHERE company_id = ?`).bind(auth.company_id).first(),
+      env.DB.prepare(`SELECT id, name FROM categories WHERE company_id = ?`).bind(auth.company_id).all(),
+      env.DB.prepare(`SELECT id, name FROM branches WHERE company_id = ?`).bind(auth.company_id).all(),
+      env.DB.prepare(`SELECT id, name FROM employees WHERE company_id = ?`).bind(auth.company_id).all(),
+    ]);
     let currentCount = cntRow?.cnt || 0;
-    let imported = 0;
-    let skipped = 0;
+    const catSet = new Set((catRows.results || []).map((c) => c.name.toLowerCase()));
+    const brSet = new Set((brRows.results || []).map((x) => x.name.toLowerCase()));
+    const empMap = new Map((empRows.results || []).map((e) => [e.name.toLowerCase(), e.id]));
+    let empCount = empMap.size;
+
+    let imported = 0, skipped = 0, createdBranches = 0, createdCategories = 0, createdEmployees = 0, empLimitSkipped = 0;
 
     for (const r of rows.slice(0, 200)) {
       if (currentCount >= auth.item_limit) { skipped++; continue; }
       const title = String(r.title || '').trim();
       const expiry = String(r.expiry_date || '').trim();
       if (!title || !isValidDate(expiry)) { skipped++; continue; }
+
+      const catName = String(r.category || 'License').trim();
+      if (catName && !catSet.has(catName.toLowerCase())) {
+        await env.DB.prepare(`INSERT INTO categories (company_id, name, color) VALUES (?, ?, '#059669')`).bind(auth.company_id, catName).run();
+        catSet.add(catName.toLowerCase());
+        createdCategories++;
+      }
+
+      const brName = String(r.branch_name || '').trim();
+      if (brName && !brSet.has(brName.toLowerCase())) {
+        await env.DB.prepare(`INSERT INTO branches (company_id, name, location) VALUES (?, ?, '')`).bind(auth.company_id, brName).run();
+        brSet.add(brName.toLowerCase());
+        createdBranches++;
+      }
+
+      let empId = null;
+      const staffName = String(r.staff_name || r.employee_name || r.owner_name || '').trim();
+      if (staffName) {
+        const key = staffName.toLowerCase();
+        if (empMap.has(key)) {
+          empId = empMap.get(key);
+        } else if (empCount < auth.employee_limit) {
+          const er = await env.DB.prepare(
+            `INSERT INTO employees (company_id, name, email, branch_name, type) VALUES (?, ?, ?, ?, 'Employee')`
+          ).bind(auth.company_id, staffName, String(r.owner_email || ''), brName).run();
+          empId = er.meta.last_row_id;
+          empMap.set(key, empId);
+          empCount++;
+          createdEmployees++;
+        } else {
+          empLimitSkipped++;
+        }
+      }
+
+      const notice = isValidDate(r.notice_date) ? r.notice_date : null;
+      const grace = isValidDate(r.grace_date) ? r.grace_date : null;
       await env.DB.prepare(
-        `INSERT INTO items (company_id, title, category, branch_name, entity_name, owner_email, expiry_date, renewal_cost, deadline_type, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO items (company_id, title, category, branch_name, entity_name, employee_id, owner_email, notice_date, expiry_date, grace_date, renewal_cost, deadline_type, notes, custom_fields_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
-        auth.company_id, title, String(r.category || 'License'), String(r.branch_name || ''),
-        String(r.entity_name || ''), String(r.owner_email || ''), expiry,
-        Number(r.renewal_cost || 0), r.deadline_type === 'soft' ? 'soft' : 'hard', String(r.notes || '')
+        auth.company_id, title, catName || 'License', brName,
+        String(r.entity_name || ''), empId, String(r.owner_email || ''), notice, expiry, grace,
+        Number(r.renewal_cost || 0), String(r.deadline_type || '').toLowerCase() === 'soft' ? 'soft' : 'hard',
+        String(r.notes || ''), '[]'
       ).run();
       imported++;
       currentCount++;
     }
-    await logAudit(env, auth.company_id, null, auth.name, 'BULK_IMPORT', `Imported ${imported}, skipped ${skipped}`);
-    return json({ ok: true, imported, skipped });
+    await logAudit(env, auth.company_id, null, auth.name, 'BULK_IMPORT', `Imported ${imported}, skipped ${skipped}, +${createdBranches} branches, +${createdCategories} cats, +${createdEmployees} staff`);
+    return json({ ok: true, imported, skipped, created_branches: createdBranches, created_categories: createdCategories, created_employees: createdEmployees, emp_limit_skipped: empLimitSkipped });
   }
 
   // Items Create
@@ -458,8 +504,8 @@ async function handleApi(request, env, path, segments) {
     if (!title || !isValidDate(expiry)) return err('Title and valid expiry date required.', 400);
 
     const res = await env.DB.prepare(
-      `INSERT INTO items (company_id, title, category, branch_name, entity_name, employee_id, owner_email, notice_date, expiry_date, grace_date, deadline_type, renewal_cost, reminder_days, checklist_json, file_name, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO items (company_id, title, category, branch_name, entity_name, employee_id, owner_email, notice_date, expiry_date, grace_date, deadline_type, renewal_cost, reminder_days, checklist_json, custom_fields_json, file_name, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       auth.company_id, title, String(b.category || 'License'), String(b.branch_name || ''),
       String(b.entity_name || ''), b.employee_id ? parseInt(b.employee_id, 10) : null,
@@ -467,6 +513,7 @@ async function handleApi(request, env, path, segments) {
       isValidDate(b.grace_date) ? b.grace_date : null, b.deadline_type === 'soft' ? 'soft' : 'hard',
       Number(b.renewal_cost || 0), String(b.reminder_days || auth.reminder_days || '60,30,7,1'),
       JSON.stringify(Array.isArray(b.checklist) ? b.checklist : []),
+      JSON.stringify(Array.isArray(b.custom_fields) ? b.custom_fields : []),
       b.file_name ? String(b.file_name) : null, String(b.notes || '')
     ).run();
 
@@ -529,7 +576,7 @@ async function handleApi(request, env, path, segments) {
     if (method === 'PUT') {
       const b = await request.json();
       await env.DB.prepare(
-        `UPDATE items SET title = ?, category = ?, branch_name = ?, entity_name = ?, employee_id = ?, owner_email = ?, notice_date = ?, expiry_date = ?, grace_date = ?, deadline_type = ?, renewal_cost = ?, reminder_days = ?, file_name = COALESCE(?, file_name), notes = ?, last_reminder_stage = NULL, updated_at = datetime('now')
+        `UPDATE items SET title = ?, category = ?, branch_name = ?, entity_name = ?, employee_id = ?, owner_email = ?, notice_date = ?, expiry_date = ?, grace_date = ?, deadline_type = ?, renewal_cost = ?, reminder_days = ?, custom_fields_json = ?, file_name = COALESCE(?, file_name), notes = ?, last_reminder_stage = NULL, updated_at = datetime('now')
          WHERE id = ? AND company_id = ?`
       ).bind(
         String(b.title || '').trim(), String(b.category || 'License'), String(b.branch_name || ''),
@@ -538,6 +585,7 @@ async function handleApi(request, env, path, segments) {
         String(b.expiry_date || ''), isValidDate(b.grace_date) ? b.grace_date : null,
         b.deadline_type === 'soft' ? 'soft' : 'hard', Number(b.renewal_cost || 0),
         String(b.reminder_days || auth.reminder_days || '60,30,7,1'),
+        JSON.stringify(Array.isArray(b.custom_fields) ? b.custom_fields : []),
         b.file_name ? String(b.file_name) : null, String(b.notes || ''), itemId, auth.company_id
       ).run();
       await logAudit(env, auth.company_id, itemId, auth.name, 'ITEM_UPDATED', `${b.title} -> ${b.expiry_date}`);

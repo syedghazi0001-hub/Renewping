@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS items (
   renewal_cost REAL DEFAULT 0,
   reminder_days TEXT DEFAULT '60,30,7,1',
   checklist_json TEXT DEFAULT '[]',
+  custom_fields_json TEXT DEFAULT '[]',
   file_key TEXT,
   file_name TEXT,
   notes TEXT DEFAULT '',

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.5.0';
+  const APP_VERSION = '6.6.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -61,11 +61,13 @@
     if (!btn) return fn();
     const orig = btn.innerHTML;
     btn.disabled = true;
+    btn.classList.add('btn-loading');
     btn.textContent = label;
     try {
       return await fn();
     } finally {
       btn.disabled = false;
+      btn.classList.remove('btn-loading');
       btn.innerHTML = orig;
     }
   }
@@ -162,7 +164,15 @@
   }
 
   // ── API Client ──
+  let _activeApi = 0;
+  function setTopLoader(on) {
+    _activeApi = Math.max(0, _activeApi + (on ? 1 : -1));
+    const el = $('rp-top-loader');
+    if (el) el.classList.toggle('hidden', _activeApi === 0);
+  }
   async function api(path, options = {}) {
+    setTopLoader(true);
+    try {
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
     if (STATE.token) headers.Authorization = `Bearer ${STATE.token}`;
     const res = await fetch('/api' + path, {
@@ -173,6 +183,7 @@
     const data = await res.json().catch(() => ({ ok: false, error: 'Invalid server response' }));
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return data;
+    } finally { setTopLoader(false); }
   }
 
   // ── Demo Workspace Seed & Persistence ──
@@ -2927,7 +2938,16 @@
     showAuth();
   }
 
-  $('update-refresh-btn')?.addEventListener('click', () => window.location.reload());
+  $('update-refresh-btn')?.addEventListener('click', async () => {
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {}
+    window.location.href = window.location.pathname + '?_u=' + Date.now();
+  });
+  setTimeout(() => { checkAppUpdate(true); }, 2500);
   async function checkAppUpdate(force = false) {
     if (STATE.mode !== 'cloudflare-d1') return;
     if (!force && Date.now() - lastVersionCheck < 30000) return;

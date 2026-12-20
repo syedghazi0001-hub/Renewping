@@ -474,3 +474,59 @@ a { color: inherit; text-decoration: none; }
   .topbar-left { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .empty-state { padding: 16px 12px !important; font-size: 12.5px; }
 }
+
+/* ── v6.6.0 Premium Animations, Loader Bar & Mobile Update Banner ── */
+@keyframes rpFadeUp {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes rpModalPop {
+  from { opacity: 0; transform: scale(0.96) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes rpSlideBar {
+  0% { transform: translateX(-100%); }
+  50% { transform: translateX(0%); }
+  100% { transform: translateX(100%); }
+}
+@keyframes rpSpin {
+  to { transform: rotate(360deg); }
+}
+@keyframes rpPulseSoft {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.1); }
+}
+
+.content:not(.hidden) { animation: rpFadeUp 0.22s ease-out; }
+.modal-backdrop:not(.hidden) .modal { animation: rpModalPop 0.18s cubic-bezier(.2,.8,.2,1); }
+.kpi-card { transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease; }
+.kpi-card:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgba(15,23,42,0.06); border-color: #cbd5e1; }
+
+.rp-top-loader {
+  position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 99999;
+  background: rgba(5, 150, 105, 0.15); overflow: hidden; pointer-events: none;
+}
+.rp-top-loader::after {
+  content: ""; display: block; width: 45%; height: 100%;
+  background: linear-gradient(90deg, #10b981, #059669, #34d399);
+  animation: rpSlideBar 0.95s ease-in-out infinite;
+}
+
+.btn-loading { position: relative; pointer-events: none; opacity: 0.85; }
+.btn-loading::before {
+  content: ""; width: 13px; height: 13px; border-radius: 50%;
+  border: 2px solid currentColor; border-top-color: transparent;
+  display: inline-block; animation: rpSpin 0.65s linear infinite; margin-right: 4px;
+}
+
+.bell-dot:not(.hidden) { animation: rpPulseSoft 1.8s ease-in-out infinite; }
+
+.update-banner {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 9999;
+  max-width: calc(100vw - 24px); width: max-content;
+  background: #0f172a; color: #fff; padding: 9px 14px; border-radius: 999px;
+  display: flex; align-items: center; gap: 12px; font-size: 13px; font-weight: 600;
+  box-shadow: 0 12px 28px rgba(15,23,42,0.28); border: 1px solid rgba(255,255,255,0.12);
+  animation: rpFadeUp 0.2s ease-out;
+}
+.update-banner .btn-sm { padding: 5px 12px; font-size: 12px; }

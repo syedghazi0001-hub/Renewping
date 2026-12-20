@@ -1,788 +1,1763 @@
-/* RenewPing MVP — Client App
- * Dual-mode:
- *   1) Automatically connects to Cloudflare Pages Functions + D1 (/api/*) when deployed.
- *   2) Falls back to localStorage Demo Mode when opened locally / before D1 is attached.
- */
+/* RenewPing v3.0.0 — Frontend SPA (Multi-Tenant D1 + Local Demo Fallback + Enhanced OCR) */
+(function () {
+  'use strict';
 
-const STORAGE_KEY = 'renewping_local_v1';
-let backendLive = false;
-let authToken = localStorage.getItem('rp_token') || '';
-let currentUser = null;
-let items = [];
-let notifications = [];
-let auditLogs = [];
-let currentFilter = 'all';
-let deferredPrompt = null;
-
-// ───── Helpers ─────
-const $ = (id) => document.getElementById(id);
-
-function showToast(msg) {
-  const t = $('toast');
-  t.textContent = msg;
-  t.classList.remove('hidden');
-  clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => t.classList.add('hidden'), 2800);
-}
-
-function escapeHtml(str) {
-  return String(str || '').replace(/[&<>"']/g, (m) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[m]));
-}
-
-function daysUntil(dateStr) {
-  if (!dateStr) return 9999;
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  const target = new Date(dateStr + 'T00:00:00');
-  return Math.ceil((target - now) / 86400000);
-}
-
-function dateOffset(days) {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
-function statusBadge(left) {
-  if (left < 0) return { cls: 'badge-red', label: `Expired ${Math.abs(left)}d ago`, bucket: 'expired' };
-  if (left === 0) return { cls: 'badge-red', label: 'Expires today', bucket: 'expired' };
-  if (left <= 30) return { cls: 'badge-yellow', label: `${left}d left`, bucket: 'soon' };
-  if (left <= 60) return { cls: 'badge-yellow', label: `${left}d left`, bucket: 'upcoming' };
-  return { cls: 'badge-green', label: `${left}d left`, bucket: 'safe' };
-}
-
-// ───── Local Demo Store ─────
-function seedLocalStore() {
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (raw) {
-    try { return JSON.parse(raw); } catch {}
-  }
-  const data = {
-    user: {
-      id: 1, name: 'Demo Owner', email: 'demo@renewping.local', role: 'owner',
-      company_id: 1, company_name: 'Apex Operations', plan: 'free', item_limit: 15,
-      alert_email: 'alerts@apexops.com', reminder_days: '60,30,7,1', escalation_days: 7,
-    },
-    items: [
-      { id: 1, title: 'Commercial Vehicle Insurance', category: 'Insurance', entity_name: 'Van #04 (Fleet)', owner_email: 'ops@apexops.com', expiry_date: dateOffset(12), renewal_cost: 420, reminder_days: '60,30,7,1', file_name: 'van04-policy.pdf', notes: 'Policy #POL-88412' },
-      { id: 2, title: 'Food Safety & Health Permit', category: 'Permit', entity_name: 'Downtown Branch', owner_email: 'manager@apexops.com', expiry_date: dateOffset(-4), renewal_cost: 180, reminder_days: '60,30,7,1', file_name: 'health-permit-2025.pdf', notes: 'City renewal portal' },
-      { id: 3, title: 'Primary Domain & SSL Cert', category: 'Domain / SSL', entity_name: 'apexops.com', owner_email: 'it@apexops.com', expiry_date: dateOffset(26), renewal_cost: 35, reminder_days: '60,30,7,1', file_name: '', notes: 'Auto-renew check required' },
-      { id: 4, title: 'Driver Heavy Vehicle License', category: 'License', entity_name: 'Bilal Ahmed', owner_email: 'bilal@apexops.com', expiry_date: dateOffset(48), renewal_cost: 60, reminder_days: '60,30,7,1', file_name: 'bilal-license.jpg', notes: 'Class C commercial' },
-      { id: 5, title: 'Office Lease Agreement', category: 'Contract', entity_name: 'Main Warehouse', owner_email: 'admin@apexops.com', expiry_date: dateOffset(142), renewal_cost: 2400, reminder_days: '60,30,7,1', file_name: 'lease-2026.pdf', notes: '60-day notice clause' },
-      { id: 6, title: 'ISO Fire Safety Certificate', category: 'Certification', entity_name: 'Unit B Facility', owner_email: 'safety@apexops.com', expiry_date: dateOffset(84), renewal_cost: 310, reminder_days: '60,30,7,1', file_name: 'fire-cert.pdf', notes: 'Annual inspection' },
-    ],
-    magicLinks: {},
-    notifications: [
-      { id: 1, type: 'expired', title: 'EXPIRED: Food Safety & Health Permit', message: 'Downtown Branch — due 4 days ago', is_read: 0, created_at: new Date().toISOString() },
-      { id: 2, type: 'soon', title: 'Commercial Vehicle Insurance: 12d left', message: 'Van #04 (Fleet) — reminder scheduled', is_read: 0, created_at: new Date().toISOString() },
-    ],
-    auditLogs: [
-      { id: 1, actor: 'System Cron', action: 'REMINDER_SENT', details: 'Health Permit expired alert sent to manager@apexops.com', created_at: new Date().toISOString() },
-      { id: 2, actor: 'Demo Owner', action: 'ITEM_CREATED', details: 'Commercial Vehicle Insurance added', created_at: new Date(Date.now() - 86400000).toISOString() },
-    ],
-    nextId: 7,
-  };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  return data;
-}
-
-function saveLocalStore(data) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-}
-
-function addLocalAudit(data, actor, action, details) {
-  data.auditLogs.unshift({ id: Date.now(), actor, action, details, created_at: new Date().toISOString() });
-  data.auditLogs = data.auditLogs.slice(0, 80);
-}
-
-// ───── API Wrapper ─────
-async function apiFetch(path, options = {}) {
-  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
-  if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-  const res = await fetch(`/api${path}`, { ...options, headers });
-  const data = await res.json().catch(() => ({ ok: false, error: 'Invalid response' }));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data;
-}
-
-async function detectBackend() {
-  try {
-    const res = await fetch('/api/health');
-    if (res.ok) {
-      const data = await res.json();
-      backendLive = data.mode === 'cloudflare-d1';
-    }
-  } catch {
-    backendLive = false;
-  }
-  const pill = $('backend-mode-pill');
-  if (backendLive) {
-    pill.textContent = 'Connected: Cloudflare D1 (Live Multi-Tenant)';
-    pill.style.background = '#ecfdf5';
-    pill.style.color = '#059669';
-  } else {
-    pill.textContent = 'Local Preview Mode (Deploy to Cloudflare for D1)';
-  }
-}
-
-// ───── FREE Client-Side OCR & Smart Expiry Date Parser ─────
-const MONTHS = {
-  jan: '01', january: '01', feb: '02', february: '02', mar: '03', march: '03',
-  apr: '04', april: '04', may: '05', jun: '06', june: '06', jul: '07', july: '07',
-  aug: '08', august: '08', sep: '09', sept: '09', september: '09',
-  oct: '10', october: '10', nov: '11', november: '11', dec: '12', december: '12',
-};
-
-function normalizeDate(y, m, d) {
-  const yr = parseInt(y, 10);
-  const mo = parseInt(m, 10);
-  const dy = parseInt(d, 10);
-  if (yr < 2015 || yr > 2050 || mo < 1 || mo > 12 || dy < 1 || dy > 31) return null;
-  return `${String(yr).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(dy).padStart(2, '0')}`;
-}
-
-function extractBestExpiryDate(text) {
-  const clean = text.replace(/\s+/g, ' ');
-  const candidates = [];
-  const expKeywords = /(expir|exp\.?|valid\s*(thru|through|until|to)|renew|due\s*date|ends?\s*on|maturit)/i;
-  const issueKeywords = /(issued?|start|effective|birth|dob|created)/i;
-
-  const pushMatch = (iso, index) => {
-    if (!iso) return;
-    const context = clean.slice(Math.max(0, index - 40), index + 35);
-    let score = 0;
-    if (expKeywords.test(context)) score += 10;
-    if (issueKeywords.test(context)) score -= 6;
-    if (new Date(iso) > new Date()) score += 3;
-    candidates.push({ iso, score, context });
+  const STATE = {
+    mode: 'checking', // 'cloudflare-d1' | 'demo'
+    token: localStorage.getItem('rp_v3_token') || '',
+    user: null,
+    items: [],
+    categories: [],
+    branches: [],
+    employees: [],
+    approvals: [],
+    notifications: [],
+    auditLogs: [],
+    activeView: 'dashboard',
+    filterStatus: 'all',
+    filterCat: 'all',
+    filterBranch: 'all',
+    searchQuery: '',
+    calDate: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+    activeItemId: null,
+    csvRows: [],
+    deferredPwa: null,
+    magicToken: new URLSearchParams(window.location.search).get('upload') || '',
+    demoHistory: {},
   };
 
-  // YYYY-MM-DD or YYYY/MM/DD
-  for (const m of clean.matchAll(/\b(20\d{2})[-\/.](0?[1-9]|1[0-2])[-\/.](0?[1-9]|[12]\d|3[01])\b/g)) {
-    pushMatch(normalizeDate(m[1], m[2], m[3]), m.index);
-  }
-  // DD/MM/YYYY or MM/DD/YYYY (prefer DD/MM when first > 12)
-  for (const m of clean.matchAll(/\b(0?[1-9]|[12]\d|3[01])[-\/.](0?[1-9]|[12]\d|3[01])[-\/.](20\d{2})\b/g)) {
-    const a = parseInt(m[1], 10);
-    const b = parseInt(m[2], 10);
-    const iso = a > 12 ? normalizeDate(m[3], b, a) : b > 12 ? normalizeDate(m[3], a, b) : normalizeDate(m[3], b, a);
-    pushMatch(iso, m.index);
-  }
-  // DD MMM YYYY (e.g. 15 Aug 2027)
-  for (const m of clean.matchAll(/\b(0?[1-9]|[12]\d|3[01])\s+([A-Za-z]{3,9})[,\s]+(20\d{2})\b/g)) {
-    const mo = MONTHS[m[2].toLowerCase()];
-    if (mo) pushMatch(normalizeDate(m[3], mo, m[1]), m.index);
-  }
-  // MMM DD, YYYY (e.g. August 15, 2027)
-  for (const m of clean.matchAll(/\b([A-Za-z]{3,9})\s+(0?[1-9]|[12]\d|3[01])[,\s]+(20\d{2})\b/g)) {
-    const mo = MONTHS[m[1].toLowerCase()];
-    if (mo) pushMatch(normalizeDate(m[3], mo, m[2]), m.index);
+  const DEMO_KEY = 'rp_v3_demo_workspace';
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  // ── Toast & Reactive Button Guard ──
+  let toastTimer = null;
+  function toast(msg, ms = 3200) {
+    const el = $('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), ms);
   }
 
-  if (!candidates.length) return null;
-  candidates.sort((a, b) => b.score - a.score || b.iso.localeCompare(a.iso));
-  return candidates[0];
-}
-
-function loadScript(src) {
-  return new Promise((resolve, reject) => {
-    if (document.querySelector(`script[src="${src}"]`)) return resolve();
-    const s = document.createElement('script');
-    s.src = src;
-    s.onload = resolve;
-    s.onerror = reject;
-    document.head.appendChild(s);
-  });
-}
-
-async function runFreeOCR(file, statusEl, targetDateInput, targetFileInput) {
-  if (!file) return;
-  if (targetFileInput) targetFileInput.value = file.name;
-  statusEl.className = 'ocr-status';
-  statusEl.classList.remove('hidden');
-
-  // Basic filename fallback check first
-  const nameMatch = extractBestExpiryDate(file.name);
-  if (file.type === 'application/pdf') {
-    statusEl.textContent = 'Reading PDF text locally (free, no server upload)...';
+  async function withLoading(btn, label, fn) {
+    if (!btn) return fn();
+    const orig = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = label;
     try {
-      const rawText = await file.text();
-      const found = extractBestExpiryDate(rawText) || nameMatch;
-      if (found) {
-        targetDateInput.value = found.iso;
-        statusEl.className = 'ocr-status ok';
-        statusEl.textContent = `Detected expiry date: ${found.iso} (${file.name}). Please double-check.`;
-      } else {
-        statusEl.className = 'ocr-status warn';
-        statusEl.textContent = `PDF attached (${file.name}). For scanned PDFs, drop a JPG/PNG photo for free OCR or pick date below.`;
-      }
+      return await fn();
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = orig;
+    }
+  }
+
+  // ── Date Helpers ──
+  function todayIso(offsetDays = 0) {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + offsetDays);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function isValidDate(str) {
+    if (typeof str !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+    const [y, m, d] = str.split('-').map(Number);
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  }
+
+  function daysLeft(dateStr) {
+    if (!isValidDate(dateStr)) return 9999;
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const target = new Date(y, m - 1, d);
+    return Math.ceil((target - now) / 86400000);
+  }
+
+  function statusOf(item) {
+    const left = daysLeft(item.expiry_date);
+    if (left < 0) return { key: 'expired', label: `Expired (${Math.abs(left)}d ago)`, cls: 'badge-red', left };
+    if (left === 0) return { key: 'expired', label: 'Due Today', cls: 'badge-red', left };
+    if (left <= 30) return { key: 'soon', label: `${left}d left`, cls: 'badge-yellow', left };
+    if (left <= 60) return { key: 'upcoming', label: `${left}d left`, cls: 'badge-blue', left };
+    return { key: 'safe', label: `${left}d left`, cls: 'badge-green', left };
+  }
+
+  function parseChecklist(raw) {
+    if (Array.isArray(raw)) return raw;
+    try {
+      const parsed = JSON.parse(raw || '[]');
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
-      statusEl.className = 'ocr-status warn';
-      statusEl.textContent = `Attached ${file.name}. Select the expiry date manually below.`;
+      return [];
     }
-    return;
   }
 
-  // Image OCR via Tesseract.js (100% free in-browser WASM)
-  statusEl.textContent = 'Loading free browser OCR engine (Tesseract.js)...';
-  try {
-    await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js');
-    statusEl.textContent = 'Scanning document image locally (0 API cost)...';
-    const result = await window.Tesseract.recognize(file, 'eng');
-    const text = result?.data?.text || '';
-    const found = extractBestExpiryDate(text) || nameMatch;
-    if (found) {
-      targetDateInput.value = found.iso;
-      statusEl.className = 'ocr-status ok';
-      statusEl.textContent = `OCR detected expiry: ${found.iso} (confidence score ${found.score}). Please verify.`;
-    } else {
-      statusEl.className = 'ocr-status warn';
-      statusEl.textContent = `Scanned ${file.name}, but no clear expiry date found. Please enter it below.`;
+  function money(n) {
+    const num = Number(n || 0);
+    return '$' + num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
+
+  // ── API Client ──
+  async function api(path, options = {}) {
+    const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+    if (STATE.token) headers.Authorization = `Bearer ${STATE.token}`;
+    const res = await fetch('/api' + path, {
+      ...options,
+      headers,
+      credentials: 'same-origin',
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: 'Invalid server response' }));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  // ── Demo Workspace Seed & Persistence ──
+  function seedDemoData() {
+    const saved = localStorage.getItem(DEMO_KEY);
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        // reset if corrupted
+      }
     }
-  } catch {
-    statusEl.className = 'ocr-status warn';
-    statusEl.textContent = `Offline OCR unavailable — attached ${file.name}. Enter expiry date manually.`;
-  }
-}
-
-// ───── Render Functions ─────
-function renderDashboard() {
-  const expired = items.filter((i) => daysUntil(i.expiry_date) <= 0).length;
-  const soon = items.filter((i) => { const d = daysUntil(i.expiry_date); return d > 0 && d <= 30; }).length;
-  const safe = items.filter((i) => daysUntil(i.expiry_date) > 30).length;
-  const cost90 = items
-    .filter((i) => { const d = daysUntil(i.expiry_date); return d >= 0 && d <= 90; })
-    .reduce((sum, i) => sum + Number(i.renewal_cost || 0), 0);
-
-  $('kpi-expired').textContent = expired;
-  $('kpi-soon').textContent = soon;
-  $('kpi-safe').textContent = safe;
-  $('kpi-cost').textContent = `$${cost90.toLocaleString()}`;
-
-  const limit = currentUser?.item_limit || 15;
-  const planName = (currentUser?.plan || 'free').toUpperCase();
-  $('plan-sub').textContent = `${planName} Plan · ${items.length} / ${limit} items used`;
-  $('topbar-company').textContent = currentUser?.company_name || 'RenewPing';
-  $('print-title').textContent = `${currentUser?.company_name || 'RenewPing'} — Compliance Audit Report`;
-  $('print-date').textContent = `Generated on ${new Date().toLocaleDateString()} · ${items.length} total tracked items`;
-
-  // Settings usage bar
-  $('usage-text').textContent = `${planName} Plan (${limit} tracked items included).`;
-  $('usage-fill').style.width = `${Math.min(100, Math.round((items.length / limit) * 100))}%`;
-  $('usage-count').textContent = `${items.length} / ${limit} items used`;
-
-  const q = $('search-input').value.trim().toLowerCase();
-  const cat = $('cat-filter').value;
-  const filtered = items.filter((i) => {
-    const left = daysUntil(i.expiry_date);
-    const st = statusBadge(left);
-    if (currentFilter !== 'all' && st.bucket !== currentFilter) return false;
-    if (cat !== 'all' && i.category !== cat) return false;
-    if (q && !`${i.title} ${i.entity_name} ${i.category} ${i.owner_email}`.toLowerCase().includes(q)) return false;
-    return true;
-  }).sort((a, b) => a.expiry_date.localeCompare(b.expiry_date));
-
-  const list = $('items-list');
-  if (!filtered.length) {
-    list.innerHTML = `<div class="empty-state">No expiry items match this view. Click <strong>+ Add Item</strong> to track your first document.</div>`;
-    return;
-  }
-
-  list.innerHTML = filtered.map((i) => {
-    const left = daysUntil(i.expiry_date);
-    const st = statusBadge(left);
-    return `
-      <div class="item-row">
-        <div>
-          <div class="item-title">${escapeHtml(i.title)}</div>
-          <div class="item-meta">${escapeHtml(i.entity_name || '—')} ${i.file_name ? `· 📎 ${escapeHtml(i.file_name)}` : ''}</div>
-        </div>
-        <div><span class="badge badge-gray">${escapeHtml(i.category)}</span></div>
-        <div style="font-size:13.5px;font-weight:600;">${escapeHtml(i.expiry_date)}</div>
-        <div><span class="badge ${st.cls}">${st.label}</span></div>
-        <div class="item-actions">
-          <button class="btn btn-secondary btn-sm" onclick="window.__rpMagic(${i.id})">Upload Link</button>
-          <button class="btn btn-secondary btn-sm" onclick="window.__rpEdit(${i.id})">Edit</button>
-          <button class="btn btn-danger btn-sm" onclick="window.__rpDelete(${i.id})">Delete</button>
-        </div>
-      </div>
-    `;
-  }).join('');
-}
-
-function renderNotifications() {
-  const unread = notifications.filter((n) => !n.is_read).length;
-  $('notif-dot').classList.toggle('hidden', unread === 0);
-  const el = $('notif-list');
-  if (!notifications.length) {
-    el.innerHTML = `<div class="empty-state" style="padding:26px;">No alerts yet.</div>`;
-    return;
-  }
-  el.innerHTML = notifications.map((n) => `
-    <div class="notif-item ${n.is_read ? '' : 'unread'}">
-      <strong>${escapeHtml(n.title)}</strong>
-      <div>${escapeHtml(n.message)}</div>
-      <small>${new Date(n.created_at).toLocaleString()}</small>
-    </div>
-  `).join('');
-}
-
-function renderAudit() {
-  const el = $('audit-list');
-  if (!auditLogs.length) {
-    el.innerHTML = `<div class="empty-state">No activity recorded yet.</div>`;
-    return;
-  }
-  el.innerHTML = auditLogs.map((l) => `
-    <div class="item-row" style="grid-template-columns:1.2fr 1fr 2fr 1.2fr;">
-      <div style="font-weight:600;font-size:13.5px;">${escapeHtml(l.actor)}</div>
-      <div><span class="badge badge-gray">${escapeHtml(l.action)}</span></div>
-      <div style="font-size:13px;color:#334155;">${escapeHtml(l.details)}</div>
-      <div style="font-size:12px;color:#64748b;">${new Date(l.created_at).toLocaleString()}</div>
-    </div>
-  `).join('');
-}
-
-function fillSettings() {
-  $('set-company').value = currentUser?.company_name || '';
-  $('set-email').value = currentUser?.alert_email || '';
-  $('set-days').value = currentUser?.reminder_days || '60,30,7,1';
-  $('set-escalation').value = currentUser?.escalation_days || 7;
-}
-
-// ───── Data Loading ─────
-async function loadWorkspace() {
-  if (backendLive) {
-    const [it, nt, au] = await Promise.all([
-      apiFetch('/items'),
-      apiFetch('/notifications'),
-      apiFetch('/audit'),
-    ]);
-    items = it.items || [];
-    notifications = nt.notifications || [];
-    auditLogs = au.logs || [];
-  } else {
-    const store = seedLocalStore();
-    currentUser = store.user;
-    items = store.items;
-    notifications = store.notifications;
-    auditLogs = store.auditLogs;
-  }
-  $('auth-view').classList.add('hidden');
-  $('app-view').classList.remove('hidden');
-  renderDashboard();
-  renderNotifications();
-  renderAudit();
-  fillSettings();
-}
-
-// ───── Global Action Hooks ─────
-window.__rpEdit = (id) => {
-  const item = items.find((x) => x.id === id);
-  if (!item) return;
-  $('modal-title').textContent = 'Edit Expiry Item';
-  $('item-id').value = item.id;
-  $('item-title').value = item.title;
-  $('item-category').value = item.category;
-  $('item-expiry').value = item.expiry_date;
-  $('item-entity').value = item.entity_name || '';
-  $('item-owner-email').value = item.owner_email || '';
-  $('item-cost').value = item.renewal_cost || '';
-  $('item-reminder-days').value = item.reminder_days || '60,30,7,1';
-  $('item-notes').value = item.notes || '';
-  $('item-file-name').value = item.file_name || '';
-  $('ocr-status').classList.add('hidden');
-  $('item-modal').classList.remove('hidden');
-};
-
-window.__rpDelete = async (id) => {
-  if (!confirm('Delete this expiry item?')) return;
-  if (backendLive) {
-    await apiFetch(`/items/${id}`, { method: 'DELETE' });
-  } else {
-    const store = seedLocalStore();
-    const target = store.items.find((x) => x.id === id);
-    store.items = store.items.filter((x) => x.id !== id);
-    addLocalAudit(store, currentUser.name, 'ITEM_DELETED', target?.title || `ID ${id}`);
-    saveLocalStore(store);
-  }
-  showToast('Item deleted');
-  await loadWorkspace();
-};
-
-window.__rpMagic = async (id) => {
-  let token = '';
-  if (backendLive) {
-    const res = await apiFetch(`/items/${id}/magic-link`, { method: 'POST' });
-    token = res.token;
-  } else {
-    const store = seedLocalStore();
-    token = 'demo_' + Math.random().toString(36).slice(2, 10);
-    store.magicLinks[token] = id;
-    addLocalAudit(store, currentUser.name, 'MAGIC_LINK_CREATED', `Zero-login link created for item #${id}`);
-    saveLocalStore(store);
-  }
-  const url = `${location.origin}${location.pathname}?upload=${token}`;
-  $('magic-link-url').value = url;
-  $('magic-modal').classList.remove('hidden');
-};
-
-// ───── Public Magic Upload Mode ─────
-async function handleMagicMode(token) {
-  $('auth-view').classList.add('hidden');
-  $('app-view').classList.add('hidden');
-  $('magic-view').classList.remove('hidden');
-
-  let linkInfo = null;
-  if (backendLive) {
-    try {
-      const res = await apiFetch(`/magic/${token}`);
-      linkInfo = res.link;
-    } catch (e) {
-      $('magic-item-title').textContent = 'Link Expired';
-      $('magic-item-sub').textContent = e.message;
-      $('magic-form').classList.add('hidden');
-      return;
-    }
-  } else {
-    const store = seedLocalStore();
-    const itemId = store.magicLinks[token];
-    const item = store.items.find((i) => i.id === itemId);
-    if (!item) {
-      $('magic-item-title').textContent = 'Link Expired';
-      $('magic-item-sub').textContent = 'This upload link is no longer valid.';
-      $('magic-form').classList.add('hidden');
-      return;
-    }
-    linkInfo = { item_id: item.id, title: item.title, category: item.category, entity_name: item.entity_name, expiry_date: item.expiry_date, company_name: store.user.company_name };
-  }
-
-  $('magic-item-title').textContent = linkInfo.title;
-  $('magic-item-sub').textContent = `${linkInfo.company_name} requests your renewed ${linkInfo.category} (current expiry: ${linkInfo.expiry_date}).`;
-
-  const mDrop = $('magic-dropzone');
-  const mInput = $('magic-file-input');
-  let uploadedFileName = '';
-  mDrop.onclick = () => mInput.click();
-  mInput.onchange = async () => {
-    const f = mInput.files[0];
-    if (f) {
-      uploadedFileName = f.name;
-      await runFreeOCR(f, $('magic-ocr-status'), $('magic-expiry'), null);
-    }
-  };
-
-  $('magic-form').onsubmit = async (e) => {
-    e.preventDefault();
-    const payload = {
-      uploader_name: $('magic-uploader').value.trim(),
-      expiry_date: $('magic-expiry').value,
-      notes: $('magic-notes').value.trim(),
-      file_name: uploadedFileName,
+    const seed = {
+      user: {
+        id: 1,
+        name: 'Demo Manager',
+        email: 'demo@renewping.local',
+        role: 'owner',
+        company_id: 1,
+        company_name: 'Ghazi Logistics (Demo)',
+        plan: 'free',
+        item_limit: 15,
+        employee_limit: 1,
+        alert_email: 'alerts@ghazilogistics.local',
+        reminder_days: '60,30,7,1',
+        escalation_days: 7,
+      },
+      categories: [
+        { id: 1, name: 'License', color: '#2563eb' },
+        { id: 2, name: 'Insurance', color: '#059669' },
+        { id: 3, name: 'Permit', color: '#d97706' },
+        { id: 4, name: 'Contract', color: '#7c3aed' },
+        { id: 5, name: 'Domain / SSL', color: '#0891b2' },
+        { id: 6, name: 'Certification', color: '#dc2626' },
+      ],
+      branches: [
+        { id: 1, name: 'Head Office', location: 'Gujranwala' },
+        { id: 2, name: 'Lahore Depot', location: 'Lahore' },
+      ],
+      employees: [
+        { id: 1, name: 'Ali Hassan', role_title: 'Fleet Driver', email: 'ali@ghazi.local', branch_name: 'Lahore Depot', type: 'Employee' },
+      ],
+      items: [
+        {
+          id: 1, title: 'Heavy Vehicle Safety Permit', category: 'Permit', branch_name: 'Lahore Depot',
+          entity_name: 'Truck #12', employee_id: 1, owner_email: 'ali@ghazi.local',
+          notice_date: todayIso(-20), expiry_date: todayIso(-3), grace_date: todayIso(7),
+          deadline_type: 'hard', renewal_cost: 240, reminder_days: '60,30,7,1',
+          checklist_json: JSON.stringify([{ text: 'Inspection certificate', done: true }, { text: 'Pay govt challan', done: false }]),
+          notes: 'Annual roadworthiness permit.',
+        },
+        {
+          id: 2, title: 'Commercial Fleet Insurance', category: 'Insurance', branch_name: 'Head Office',
+          entity_name: 'All 4 Trucks', employee_id: 1, owner_email: 'alerts@ghazi.local',
+          notice_date: todayIso(0), expiry_date: todayIso(14), grace_date: todayIso(29),
+          deadline_type: 'hard', renewal_cost: 1250, reminder_days: '60,30,7,1',
+          checklist_json: JSON.stringify([{ text: 'Compare 3 quotes', done: true }, { text: 'Sign policy renewal', done: false }]),
+          notes: 'Policy #INS-2026-884.',
+        },
+        {
+          id: 3, title: 'Company Domain & SSL', category: 'Domain / SSL', branch_name: 'Head Office',
+          entity_name: 'ghazilogistics.com', employee_id: null, owner_email: 'it@ghazi.local',
+          notice_date: todayIso(15), expiry_date: todayIso(42), grace_date: todayIso(72),
+          deadline_type: 'soft', renewal_cost: 35, reminder_days: '60,30,7,1',
+          checklist_json: '[]', notes: 'Auto-renew check card.',
+        },
+        {
+          id: 4, title: 'Warehouse Fire Safety NOC', category: 'Certification', branch_name: 'Lahore Depot',
+          entity_name: 'Warehouse B', employee_id: null, owner_email: 'ops@ghazi.local',
+          notice_date: todayIso(45), expiry_date: todayIso(80), grace_date: null,
+          deadline_type: 'hard', renewal_cost: 180, reminder_days: '60,30,7,1',
+          checklist_json: '[]', notes: 'Civil defense inspection.',
+        },
+      ],
+      approvals: [
+        {
+          id: 1, item_id: 1, item_title: 'Heavy Vehicle Safety Permit', category: 'Permit',
+          submitted_by: 'Ali Hassan', current_expiry: todayIso(-3), new_expiry_date: todayIso(362),
+          notes: 'Renewed at Excise Office — receipt #EX-904', status: 'pending', created_at: new Date().toISOString(),
+        },
+      ],
+      notifications: [
+        {
+          id: 1, type: 'expired', title: '[HARD] Heavy Vehicle Safety Permit — EXPIRED',
+          message: 'Truck #12 (Lahore Depot) needs immediate renewal.', is_read: 0, created_at: new Date().toISOString(),
+        },
+        {
+          id: 2, type: 'uploaded', title: 'Review Needed: Heavy Vehicle Safety Permit',
+          message: 'Ali Hassan submitted a renewal date for approval.', is_read: 0, created_at: new Date().toISOString(),
+        },
+      ],
+      auditLogs: [
+        { id: 1, actor: 'Ali Hassan', action: 'APPROVAL_SUBMITTED', details: 'Submitted new permit expiry for review', created_at: new Date().toISOString() },
+        { id: 2, actor: 'System', action: 'DEMO_READY', details: 'Interactive demo workspace loaded locally', created_at: new Date().toISOString() },
+      ],
+      history: {
+        1: [{ old_expiry_date: '2025-12-17', new_expiry_date: todayIso(-3), renewal_cost: 220, changed_by: 'Demo Manager', notes: 'Last year renewal', created_at: '2025-12-15 10:00:00' }],
+      },
+      nextId: 10,
     };
-    if (backendLive) {
-      await apiFetch(`/magic/${token}`, { method: 'POST', body: JSON.stringify(payload) });
-    } else {
-      const store = seedLocalStore();
-      const item = store.items.find((i) => i.id === linkInfo.item_id);
-      if (item) {
-        item.expiry_date = payload.expiry_date;
-        if (payload.file_name) item.file_name = payload.file_name;
-        if (payload.notes) item.notes = payload.notes;
+    localStorage.setItem(DEMO_KEY, JSON.stringify(seed));
+    return seed;
+  }
+
+  function saveDemoState() {
+    if (STATE.mode !== 'demo') return;
+    localStorage.setItem(
+      DEMO_KEY,
+      JSON.stringify({
+        user: STATE.user,
+        items: STATE.items,
+        categories: STATE.categories,
+        branches: STATE.branches,
+        employees: STATE.employees,
+        approvals: STATE.approvals,
+        notifications: STATE.notifications,
+        auditLogs: STATE.auditLogs,
+        history: STATE.demoHistory,
+        nextId: Date.now(),
+      })
+    );
+  }
+
+  function addDemoAudit(action, details) {
+    STATE.auditLogs.unshift({
+      id: Date.now(),
+      actor: STATE.user?.name || 'Demo Manager',
+      action,
+      details,
+      created_at: new Date().toISOString(),
+    });
+  }
+
+  // ── Enhanced Free Browser OCR (Canvas Sharpen + Tesseract.js + Smart Date Scoring) ──
+  let tesseractPromise = null;
+  function loadTesseract() {
+    if (window.Tesseract) return Promise.resolve(window.Tesseract);
+    if (tesseractPromise) return tesseractPromise;
+    tesseractPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      s.onload = () => resolve(window.Tesseract);
+      s.onerror = () => reject(new Error('Could not load OCR engine from CDN. Check internet connection.'));
+      document.head.appendChild(s);
+    });
+    return tesseractPromise;
+  }
+
+  function preprocessImageForOcr(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const targetW = Math.min(2400, Math.max(1400, img.naturalWidth * 2));
+          const scale = targetW / img.naturalWidth;
+          const w = Math.round(img.naturalWidth * scale);
+          const h = Math.round(img.naturalHeight * scale);
+
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, w, h);
+
+          // Step 1: Grayscale + compute luminance histogram for contrast stretch
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const d = imgData.data;
+          const gray = new Uint8Array(w * h);
+          const hist = new Uint32Array(256);
+
+          for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+            const g = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+            gray[p] = g;
+            hist[g]++;
+          }
+
+          // Percentile clipping (2% dark, 98% bright) for low-contrast dim photos
+          const total = w * h;
+          let lo = 0, hi = 255, acc = 0;
+          for (let v = 0; v < 256; v++) {
+            acc += hist[v];
+            if (acc >= total * 0.02) { lo = v; break; }
+          }
+          acc = 0;
+          for (let v = 255; v >= 0; v--) {
+            acc += hist[v];
+            if (acc >= total * 0.02) { hi = v; break; }
+          }
+          const range = Math.max(1, hi - lo);
+          const stretched = new Uint8Array(total);
+          for (let p = 0; p < total; p++) {
+            let v = ((gray[p] - lo) * 255) / range;
+            stretched[p] = v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
+          }
+
+          // Step 2: 3x3 Unsharp/Sharpen Kernel to rescue blurry text edges
+          for (let y = 1; y < h - 1; y++) {
+            for (let x = 1; x < w - 1; x++) {
+              const p = y * w + x;
+              const val =
+                5 * stretched[p] -
+                stretched[p - 1] -
+                stretched[p + 1] -
+                stretched[p - w] -
+                stretched[p + w];
+              const clamped = val < 0 ? 0 : val > 255 ? 255 : val;
+              const idx = p * 4;
+              d[idx] = clamped;
+              d[idx + 1] = clamped;
+              d[idx + 2] = clamped;
+              d[idx + 3] = 255;
+            }
+          }
+          ctx.putImageData(imgData, 0, 0);
+          URL.revokeObjectURL(url);
+          resolve(canvas);
+        } catch (err) {
+          URL.revokeObjectURL(url);
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('Could not read image file.'));
+      };
+      img.src = url;
+    });
+  }
+
+  function normalizeOcrNoise(text) {
+    let t = String(text || '');
+    // Fix common OCR digit confusions inside 4-digit years and date patterns
+    t = t.replace(/\b(2)[OQo](2[\dOQoIl|])\b/g, '$10$2');
+    t = t.replace(/\b(202)[OQo]\b/g, '$10');
+    t = t.replace(/\b(202)[Il|]\b/g, '$11');
+    t = t.replace(/(\d)[OQo](\d)/g, '$10$2');
+    t = t.replace(/(\d)[OQo]\b/g, '$10');
+    t = t.replace(/\b[OQo](\d)\b/g, '0$1');
+    return t;
+  }
+
+  const MONTH_MAP = {
+    jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3,
+    apr: 4, april: 4, may: 5, jun: 6, june: 6, jul: 7, july: 7,
+    aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10,
+    nov: 11, november: 11, dec: 12, december: 12,
+  };
+
+  function pad2(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  function scoreContext(text, index) {
+    const start = Math.max(0, index - 55);
+    const end = Math.min(text.length, index + 25);
+    const ctx = text.slice(start, end).toLowerCase();
+    let score = 0;
+
+    if (/(expiry|expires|expiration|valid\s*until|valid\s*thru|valid\s*through|renewal\s*date|exp\.?\s*date|due\s*date)/.test(ctx)) {
+      score += 100;
+    } else if (/(valid\s*to|end\s*date|renew\s*by)/.test(ctx)) {
+      score += 65;
+    }
+    if (/(notice\s*date|review\s*date)/.test(ctx)) score -= 35;
+    if (/(issued|issue\s*date|date\s*of\s*issue|effective|registered|born|dob|printed)/.test(ctx)) score -= 90;
+    return score;
+  }
+
+  function extractBestExpiryDate(rawText) {
+    const text = normalizeOcrNoise(rawText);
+    const candidates = [];
+
+    const addCandidate = (iso, idx, bonus = 0) => {
+      if (!isValidDate(iso)) return;
+      const year = parseInt(iso.slice(0, 4), 10);
+      if (year < 2000 || year > 2050) return;
+      const score = scoreContext(text, idx) + bonus + (year >= 2026 ? 10 : 0);
+      candidates.push({ iso, score, idx });
+    };
+
+    // Pattern 1: YYYY-MM-DD or YYYY/MM/DD or YYYY.MM.DD
+    for (const m of text.matchAll(/\b(20\d{2})[-\/.](0?[1-9]|1[0-2])[-\/.](0?[1-9]|[12]\d|3[01])\b/g)) {
+      addCandidate(`${m[1]}-${pad2(m[2])}-${pad2(m[3])}`, m.index, 12);
+    }
+
+    // Pattern 2: DD/MM/YYYY or DD-MM-YYYY
+    for (const m of text.matchAll(/\b(0?[1-9]|[12]\d|3[01])[-\/.](0?[1-9]|1[0-2])[-\/.](20\d{2})\b/g)) {
+      addCandidate(`${m[3]}-${pad2(m[2])}-${pad2(m[1])}`, m.index, 8);
+    }
+
+    // Pattern 3: DD Mon YYYY (e.g. 18 Feb 2027)
+    for (const m of text.matchAll(/\b(0?[1-9]|[12]\d|3[01])\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+(20\d{2})\b/gi)) {
+      const mo = MONTH_MAP[m[2].toLowerCase()];
+      if (mo) addCandidate(`${m[3]}-${pad2(mo)}-${pad2(m[1])}`, m.index, 10);
+    }
+
+    // Pattern 4: Mon DD, YYYY (e.g. Feb 18, 2027)
+    for (const m of text.matchAll(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(0?[1-9]|[12]\d|3[01]),?\s+(20\d{2})\b/gi)) {
+      const mo = MONTH_MAP[m[1].toLowerCase()];
+      if (mo) addCandidate(`${m[3]}-${pad2(mo)}-${pad2(m[2])}`, m.index, 10);
+    }
+
+    if (!candidates.length) return { best: null, all: [] };
+    candidates.sort((a, b) => b.score - a.score || b.iso.localeCompare(a.iso));
+
+    // Deduplicate preserving highest score
+    const seen = new Set();
+    const unique = [];
+    for (const c of candidates) {
+      if (!seen.has(c.iso)) {
+        seen.add(c.iso);
+        unique.push(c);
       }
-      store.notifications.unshift({
-        id: Date.now(), type: 'uploaded', title: `Renewed: ${linkInfo.title}`,
-        message: `${payload.uploader_name} updated expiry to ${payload.expiry_date}`, is_read: 0, created_at: new Date().toISOString(),
-      });
-      addLocalAudit(store, payload.uploader_name, 'MAGIC_RENEWED', `${linkInfo.title} -> ${payload.expiry_date}`);
-      saveLocalStore(store);
     }
-    $('magic-form').innerHTML = `<div style="padding:20px;text-align:center;color:#059669;font-weight:700;">Thank you! Renewed document submitted successfully.</div>`;
-  };
-}
-
-// ───── Notifications (WhatsApp-style Browser Push) ─────
-async function requestPushAlerts(sendTest = false) {
-  if (!('Notification' in window)) {
-    return showToast('Browser does not support push notifications.');
+    return { best: unique[0].iso, all: unique };
   }
-  const perm = await Notification.requestPermission();
-  if (perm !== 'granted') return showToast('Please allow notifications in browser settings.');
-  const expired = items.filter((i) => daysUntil(i.expiry_date) <= 0).length;
-  const soon = items.filter((i) => { const d = daysUntil(i.expiry_date); return d > 0 && d <= 30; }).length;
-  if (sendTest || expired || soon) {
-    const body = sendTest
-      ? `RenewPing alerts are active! ${expired} expired, ${soon} expiring within 30 days.`
-      : `${expired} expired and ${soon} expiring within 30 days.`;
-    new Notification('RenewPing Alert', { body });
-  }
-  showToast('Push alerts enabled (zero WhatsApp API cost).');
-}
 
-// ───── CSV Export ─────
-function exportCSV() {
-  const headers = ['Title', 'Category', 'Entity', 'Owner Email', 'Expiry Date', 'Days Left', 'Renewal Cost (USD)', 'File', 'Notes'];
-  const rows = items.map((i) => [
-    i.title, i.category, i.entity_name || '', i.owner_email || '',
-    i.expiry_date, daysUntil(i.expiry_date), i.renewal_cost || 0, i.file_name || '', i.notes || '',
-  ].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','));
-  const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `renewping-audit-${new Date().toISOString().slice(0, 10)}.csv`;
-  a.click();
-  showToast('CSV exported');
-}
+  async function handleOcrFile(file, statusEl, targetDateInput, targetTitleInput, targetFileInput) {
+    if (!file) return;
+    if (targetFileInput) targetFileInput.value = file.name;
 
-// ───── Boot & Event Wiring ─────
-document.addEventListener('DOMContentLoaded', async () => {
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
-  }
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault();
-    deferredPrompt = e;
-  });
-
-  await detectBackend();
-
-  const uploadToken = new URLSearchParams(location.search).get('upload');
-  if (uploadToken) return handleMagicMode(uploadToken);
-
-  // Restore live session
-  if (backendLive && authToken) {
-    try {
-      const me = await apiFetch('/auth/me');
-      currentUser = me.user;
-      return loadWorkspace();
-    } catch {
-      authToken = '';
-      localStorage.removeItem('rp_token');
+    statusEl.classList.remove('hidden', 'ok', 'warn');
+    if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+      statusEl.classList.add('warn');
+      statusEl.textContent = `PDF attached (${file.name}). For instant browser OCR, upload a photo/PNG/JPG — or enter the expiry date manually below.`;
+      return;
     }
-  }
 
-  // Auth tabs
-  $('tab-login').onclick = () => {
-    $('tab-login').classList.add('active');
-    $('tab-signup').classList.remove('active');
-    $('login-form').classList.remove('hidden');
-    $('signup-form').classList.add('hidden');
-  };
-  $('tab-signup').onclick = () => {
-    $('tab-signup').classList.add('active');
-    $('tab-login').classList.remove('active');
-    $('signup-form').classList.remove('hidden');
-    $('login-form').classList.add('hidden');
-  };
-
-  $('login-form').onsubmit = async (e) => {
-    e.preventDefault();
-    if (!backendLive) return loadWorkspace();
+    statusEl.textContent = 'Enhancing blurry photo (upscale + contrast + sharpen)...';
     try {
-      const res = await apiFetch('/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email: $('login-email').value, password: $('login-password').value }),
-      });
-      authToken = res.token;
-      localStorage.setItem('rp_token', authToken);
-      currentUser = res.user;
-      await loadWorkspace();
+      const canvas = await preprocessImageForOcr(file);
+      statusEl.textContent = 'Loading free browser OCR engine (Tesseract.js)...';
+      const Tesseract = await loadTesseract();
+      statusEl.textContent = 'Reading text & filtering Issued vs Expiry dates...';
+      const { data } = await Tesseract.recognize(canvas, 'eng');
+      const rawText = data?.text || '';
+      const result = extractBestExpiryDate(rawText);
+
+      if (result.best) {
+        if (targetDateInput) targetDateInput.value = result.best;
+        statusEl.classList.add('ok');
+        const extra = result.all.length > 1 ? ` (filtered from ${result.all.length} dates found)` : '';
+        statusEl.textContent = `OCR detected Expiry Date: ${result.best}${extra}. Please verify before saving.`;
+      } else {
+        statusEl.classList.add('warn');
+        statusEl.textContent = 'Photo scanned, but no clear expiry date was detected. Try closer lighting or enter manually.';
+      }
+
+      if (targetTitleInput && !targetTitleInput.value.trim()) {
+        const line = rawText.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length >= 6 && l.length <= 56 && /[a-zA-Z]{4}/.test(l));
+        if (line) targetTitleInput.value = line.replace(/[^a-zA-Z0-9\s\-&()\/]/g, '').trim();
+      }
     } catch (err) {
-      showToast(err.message);
+      statusEl.classList.add('warn');
+      statusEl.textContent = `OCR note: ${err.message}`;
     }
-  };
+  }
 
-  $('signup-form').onsubmit = async (e) => {
-    e.preventDefault();
-    if (!backendLive) {
-      const store = seedLocalStore();
-      store.user.company_name = $('signup-company').value.trim();
-      store.user.name = $('signup-name').value.trim();
-      store.user.email = $('signup-email').value.trim();
-      saveLocalStore(store);
-      return loadWorkspace();
+  // ── Data Loading ──
+  async function loadWorkspace() {
+    if (STATE.mode === 'demo') {
+      const demo = seedDemoData();
+      STATE.user = demo.user;
+      STATE.items = demo.items;
+      STATE.categories = demo.categories;
+      STATE.branches = demo.branches;
+      STATE.employees = demo.employees;
+      STATE.approvals = demo.approvals;
+      STATE.notifications = demo.notifications;
+      STATE.auditLogs = demo.auditLogs;
+      STATE.demoHistory = demo.history || {};
+      showApp();
+      return;
     }
-    try {
-      const res = await apiFetch('/auth/signup', {
-        method: 'POST',
-        body: JSON.stringify({
-          company_name: $('signup-company').value,
-          name: $('signup-name').value,
-          email: $('signup-email').value,
-          password: $('signup-password').value,
-        }),
-      });
-      authToken = res.token;
-      localStorage.setItem('rp_token', authToken);
-      currentUser = res.user;
-      await loadWorkspace();
-    } catch (err) {
-      showToast(err.message);
+
+    const res = await api('/bootstrap');
+    STATE.user = res.user;
+    STATE.items = res.items || [];
+    STATE.categories = res.categories || [];
+    STATE.branches = res.branches || [];
+    STATE.employees = res.employees || [];
+    STATE.approvals = res.approvals || [];
+    STATE.notifications = res.notifications || [];
+    STATE.auditLogs = res.auditLogs || [];
+    showApp();
+  }
+
+  async function refreshWorkspace() {
+    if (STATE.mode === 'demo') {
+      saveDemoState();
+      renderAll();
+      return;
     }
-  };
+    const res = await api('/bootstrap');
+    STATE.user = res.user;
+    STATE.items = res.items || [];
+    STATE.categories = res.categories || [];
+    STATE.branches = res.branches || [];
+    STATE.employees = res.employees || [];
+    STATE.approvals = res.approvals || [];
+    STATE.notifications = res.notifications || [];
+    STATE.auditLogs = res.auditLogs || [];
+    renderAll();
+  }
 
-  $('demo-btn').onclick = async () => {
-    backendLive = false;
-    await loadWorkspace();
-    showToast('Demo workspace loaded');
-  };
-
-  $('logout-btn').onclick = async () => {
-    if (backendLive) await apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
-    authToken = '';
-    localStorage.removeItem('rp_token');
+  function showAuth() {
+    $('magic-view').classList.add('hidden');
     $('app-view').classList.add('hidden');
     $('auth-view').classList.remove('hidden');
-    await detectBackend();
-  };
+  }
 
-  // Navigation
-  document.querySelectorAll('.nav-tab').forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll('.nav-tab').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      const v = btn.dataset.view;
-      ['dashboard', 'audit', 'settings'].forEach((k) => {
-        $(`view-${k}`).classList.toggle('hidden', k !== v);
-      });
-    };
-  });
+  function showApp() {
+    $('magic-view').classList.add('hidden');
+    $('auth-view').classList.add('hidden');
+    $('app-view').classList.remove('hidden');
+    renderAll();
+  }
 
-  // Filters & search
-  document.querySelectorAll('.pill').forEach((p) => {
-    p.onclick = () => {
-      document.querySelectorAll('.pill').forEach((x) => x.classList.remove('active'));
-      p.classList.add('active');
-      currentFilter = p.dataset.filter;
-      renderDashboard();
-    };
-  });
-  $('cat-filter').onchange = renderDashboard;
-  $('search-input').oninput = renderDashboard;
+  // ── Navigation ──
+  function switchView(view) {
+    STATE.activeView = view;
+    document.querySelectorAll('.sb-item[data-view]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.view === view);
+    });
+    document.querySelectorAll('main.content[id^="view-"]').forEach((m) => {
+      m.classList.toggle('hidden', m.id !== `view-${view}`);
+    });
+    $('sidebar').classList.remove('mobile-open');
+    $('mobile-backdrop').classList.remove('open');
+    if (view === 'calendar') renderCalendar();
+    if (view === 'budget') renderBudget();
+  }
 
-  // Exports
-  $('csv-btn').onclick = exportCSV;
-  $('pdf-btn').onclick = () => window.print();
+  // ── Rendering Functions ──
+  function renderAll() {
+    if (!STATE.user) return;
+    $('topbar-company').textContent = STATE.user.company_name || 'RenewPing';
+    $('sb-plan-info').textContent = `${String(STATE.user.plan || 'free').toUpperCase()} · ${STATE.employees.length}/${STATE.user.employee_limit || 1} Staff`;
+    $('print-title').textContent = `${STATE.user.company_name} — Compliance Audit Report`;
+    $('print-date').textContent = `Generated ${new Date().toLocaleDateString()}`;
 
-  // Notifications
-  $('bell-btn').onclick = () => $('notif-drawer').classList.toggle('hidden');
-  $('mark-read-btn').onclick = async () => {
-    if (backendLive) await apiFetch('/notifications/read-all', { method: 'POST' });
-    else {
-      const store = seedLocalStore();
-      store.notifications.forEach((n) => (n.is_read = 1));
-      saveLocalStore(store);
-    }
-    notifications.forEach((n) => (n.is_read = 1));
-    renderNotifications();
-  };
-  $('push-btn').onclick = () => requestPushAlerts(false);
-  $('test-notif-btn').onclick = () => requestPushAlerts(true);
-  $('install-pwa-btn').onclick = async () => {
-    if (!deferredPrompt) return showToast('Use browser menu → "Install RenewPing" / "Add to Home Screen".');
-    deferredPrompt.prompt();
-    deferredPrompt = null;
-  };
+    // Approvals badge
+    const pendingCount = STATE.approvals.filter((a) => a.status === 'pending').length;
+    const badge = $('sb-approval-badge');
+    badge.textContent = pendingCount;
+    badge.classList.toggle('hidden', pendingCount === 0);
 
-  // Add/Edit Modal
-  const closeItemModal = () => $('item-modal').classList.add('hidden');
-  $('add-item-btn').onclick = () => {
-    $('item-form').reset();
-    $('item-id').value = '';
-    $('item-file-name').value = '';
-    $('modal-title').textContent = 'Add Expiry Item';
-    $('ocr-status').classList.add('hidden');
-    $('item-modal').classList.remove('hidden');
-  };
-  $('close-modal-btn').onclick = closeItemModal;
-  $('cancel-modal-btn').onclick = closeItemModal;
-
-  // OCR Dropzone
-  const dz = $('ocr-dropzone');
-  const fi = $('ocr-file-input');
-  dz.onclick = () => fi.click();
-  dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('drag'); };
-  dz.ondragleave = () => dz.classList.remove('drag');
-  dz.ondrop = async (e) => {
-    e.preventDefault();
-    dz.classList.remove('drag');
-    await runFreeOCR(e.dataTransfer.files[0], $('ocr-status'), $('item-expiry'), $('item-file-name'));
-  };
-  fi.onchange = async () => {
-    await runFreeOCR(fi.files[0], $('ocr-status'), $('item-expiry'), $('item-file-name'));
-  };
-
-  // Save Item
-  $('item-form').onsubmit = async (e) => {
-    e.preventDefault();
-    const id = $('item-id').value;
-    const payload = {
-      title: $('item-title').value.trim(),
-      category: $('item-category').value,
-      expiry_date: $('item-expiry').value,
-      entity_name: $('item-entity').value.trim(),
-      owner_email: $('item-owner-email').value.trim(),
-      renewal_cost: Number($('item-cost').value || 0),
-      reminder_days: $('item-reminder-days').value.trim() || '60,30,7,1',
-      file_name: $('item-file-name').value,
-      notes: $('item-notes').value.trim(),
-    };
-    try {
-      if (backendLive) {
-        if (id) await apiFetch(`/items/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-        else await apiFetch('/items', { method: 'POST', body: JSON.stringify(payload) });
-      } else {
-        const store = seedLocalStore();
-        if (id) {
-          const idx = store.items.findIndex((x) => x.id === Number(id));
-          if (idx >= 0) store.items[idx] = { ...store.items[idx], ...payload };
-          addLocalAudit(store, currentUser.name, 'ITEM_UPDATED', `${payload.title} -> ${payload.expiry_date}`);
-        } else {
-          if (store.items.length >= store.user.item_limit) {
-            return showToast(`Free limit reached (${store.user.item_limit} items). Upgrade to Pro.`);
-          }
-          store.items.push({ id: store.nextId++, ...payload });
-          addLocalAudit(store, currentUser.name, 'ITEM_CREATED', `${payload.title} (${payload.expiry_date})`);
-        }
-        saveLocalStore(store);
-      }
-      closeItemModal();
-      showToast(id ? 'Item updated' : 'Item saved');
-      await loadWorkspace();
-    } catch (err) {
-      showToast(err.message);
-    }
-  };
-
-  // Magic modal
-  $('close-magic-modal').onclick = () => $('magic-modal').classList.add('hidden');
-  $('copy-magic-link').onclick = async () => {
-    await navigator.clipboard.writeText($('magic-link-url').value);
-    showToast('Upload link copied!');
-  };
-  $('open-magic-preview').onclick = () => window.open($('magic-link-url').value, '_blank');
-
-  // Settings
-  $('settings-form').onsubmit = async (e) => {
-    e.preventDefault();
-    const payload = {
-      company_name: $('set-company').value.trim(),
-      alert_email: $('set-email').value.trim(),
-      reminder_days: $('set-days').value.trim(),
-      escalation_days: Number($('set-escalation').value || 7),
-    };
-    if (backendLive) {
-      await apiFetch('/settings', { method: 'PUT', body: JSON.stringify(payload) });
-      currentUser = { ...currentUser, ...payload };
-    } else {
-      const store = seedLocalStore();
-      store.user = { ...store.user, ...payload };
-      addLocalAudit(store, store.user.name, 'SETTINGS_UPDATED', `Alert email: ${payload.alert_email}`);
-      saveLocalStore(store);
-    }
-    showToast('Settings saved');
+    // Populate dropdowns
+    populateSelects();
     renderDashboard();
-  };
-});
+    renderItems();
+    renderApprovals();
+    renderCalendar();
+    renderEmployees();
+    renderCategoriesAndBranches();
+    renderBudget();
+    renderAudit();
+    renderNotifications();
+    renderSettings();
+  }
+
+  function populateSelects() {
+    const catFilter = $('cat-filter');
+    const prevCat = catFilter.value || 'all';
+    catFilter.innerHTML = `<option value="all">All Categories</option>` + STATE.categories.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
+    catFilter.value = prevCat;
+
+    const brFilter = $('branch-filter');
+    const prevBr = brFilter.value || 'all';
+    brFilter.innerHTML = `<option value="all">All Branches</option>` + STATE.branches.map((b) => `<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('');
+    brFilter.value = prevBr;
+
+    const itemCat = $('item-category');
+    itemCat.innerHTML = STATE.categories.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('') || `<option value="License">License</option>`;
+
+    const itemBr = $('item-branch');
+    itemBr.innerHTML = `<option value="">— None —</option>` + STATE.branches.map((b) => `<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('');
+
+    const empBr = $('emp-branch');
+    empBr.innerHTML = `<option value="">— None —</option>` + STATE.branches.map((b) => `<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('');
+
+    const itemEmp = $('item-employee');
+    itemEmp.innerHTML = `<option value="">— None —</option>` + STATE.employees.map((e) => `<option value="${e.id}">${esc(e.name)} (${esc(e.type)})</option>`).join('');
+  }
+
+  function renderDashboard() {
+    const total = STATE.items.length;
+    let expired = 0, soon = 0, cost90 = 0;
+    STATE.items.forEach((it) => {
+      const st = statusOf(it);
+      if (st.key === 'expired') expired++;
+      else if (st.key === 'soon') soon++;
+      if (st.left >= 0 && st.left <= 90) cost90 += Number(it.renewal_cost || 0);
+    });
+    const score = total === 0 ? 100 : Math.round(((total - expired) / total) * 100);
+    $('kpi-score').textContent = `${score}%`;
+    $('kpi-score-bar').style.width = `${score}%`;
+    $('kpi-expired').textContent = expired;
+    $('kpi-soon').textContent = soon;
+    $('kpi-cost').textContent = money(cost90);
+    $('dash-sub').textContent = `${total} tracked documents across ${STATE.branches.length} branch(es) · ${STATE.employees.length} staff/vendors.`;
+
+    const urgent = STATE.items
+      .map((it) => ({ it, st: statusOf(it) }))
+      .filter((x) => x.st.left <= 30)
+      .sort((a, b) => a.st.left - b.st.left)
+      .slice(0, 6);
+
+    const urgentEl = $('dash-urgent-list');
+    if (!urgent.length) {
+      urgentEl.innerHTML = `<div class="empty-state" style="padding:20px 0;">All clear! Nothing expired or due within 30 days.</div>`;
+    } else {
+      urgentEl.innerHTML = urgent
+        .map(
+          ({ it, st }) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--border);">
+            <div style="min-width:0;">
+              <div style="font-weight:600;font-size:13.5px;">${esc(it.title)} ${it.deadline_type === 'hard' ? '<span class="badge badge-red">HARD</span>' : ''}</div>
+              <div style="font-size:12px;color:var(--muted);">${esc(it.entity_name || it.category)} · due ${esc(it.expiry_date)}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <span class="badge ${st.cls}">${esc(st.label)}</span>
+              <button class="btn btn-secondary btn-sm" data-action="detail" data-id="${it.id}">Renew</button>
+            </div>
+          </div>`
+        )
+        .join('');
+    }
+
+    const pending = STATE.approvals.filter((a) => a.status === 'pending').slice(0, 4);
+    const appPrev = $('dash-approvals-preview');
+    if (!pending.length) {
+      appPrev.innerHTML = `<div class="empty-state" style="padding:20px 0;">No pending uploads waiting for review.</div>`;
+    } else {
+      appPrev.innerHTML = pending
+        .map(
+          (a) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--border);">
+            <div>
+              <div style="font-weight:600;font-size:13.5px;">${esc(a.item_title)}</div>
+              <div style="font-size:12px;color:var(--muted);">${esc(a.submitted_by)} → ${esc(a.new_expiry_date)}</div>
+            </div>
+            <button class="btn btn-accent btn-sm" data-action="goto-approvals">Review</button>
+          </div>`
+        )
+        .join('');
+    }
+  }
+
+  function renderItems() {
+    const q = STATE.searchQuery.toLowerCase().trim();
+    const list = STATE.items.filter((it) => {
+      const st = statusOf(it);
+      if (STATE.filterStatus === 'hard' && it.deadline_type !== 'hard') return false;
+      if (STATE.filterStatus !== 'all' && STATE.filterStatus !== 'hard' && st.key !== STATE.filterStatus) return false;
+      if (STATE.filterCat !== 'all' && it.category !== STATE.filterCat) return false;
+      if (STATE.filterBranch !== 'all' && it.branch_name !== STATE.filterBranch) return false;
+      if (q) {
+        const hay = `${it.title} ${it.category} ${it.entity_name} ${it.branch_name} ${it.owner_email} ${it.notes}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const container = $('items-list');
+    if (!list.length) {
+      container.innerHTML = `<div class="empty-state">No documents match your filter. Click <strong>+ Add Item</strong> or adjust filters.</div>`;
+      return;
+    }
+
+    container.innerHTML = list
+      .map((it) => {
+        const st = statusOf(it);
+        const checks = parseChecklist(it.checklist_json);
+        const doneChecks = checks.filter((c) => c.done).length;
+        return `
+        <div class="item-row">
+          <div>
+            <div class="item-title">
+              ${esc(it.title)}
+              <span class="badge ${it.deadline_type === 'hard' ? 'badge-red' : 'badge-gray'}">${it.deadline_type === 'hard' ? 'Hard' : 'Soft'}</span>
+              ${checks.length ? `<span class="badge badge-blue">${doneChecks}/${checks.length} steps</span>` : ''}
+            </div>
+            <div class="item-meta">${esc(it.category)} · ${esc(it.entity_name || '—')} ${it.branch_name ? '· ' + esc(it.branch_name) : ''}</div>
+          </div>
+          <div><div style="font-weight:600;font-size:13px;">${esc(it.expiry_date)}</div><div class="item-meta">${it.notice_date ? 'Notice: ' + esc(it.notice_date) : 'No notice date'}</div></div>
+          <div><span class="badge ${st.cls}">${esc(st.label)}</span></div>
+          <div style="font-weight:600;">${money(it.renewal_cost)}</div>
+          <div class="row-actions">
+            <button class="btn btn-secondary btn-sm" data-action="detail" data-id="${it.id}">Details</button>
+            <button class="btn btn-secondary btn-sm" data-action="magic" data-id="${it.id}">Link</button>
+            <button class="btn btn-secondary btn-sm" data-action="edit" data-id="${it.id}">Edit</button>
+            <button class="btn btn-danger btn-sm" data-action="delete" data-id="${it.id}">Del</button>
+          </div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  function renderApprovals() {
+    const el = $('approvals-list');
+    if (!STATE.approvals.length) {
+      el.innerHTML = `<div class="empty-state">Approval Queue is empty. Send a Magic Upload Link from any document to collect renewals safely.</div>`;
+      return;
+    }
+    el.innerHTML = STATE.approvals
+      .map(
+        (a) => `
+        <div class="item-row">
+          <div>
+            <div class="item-title">${esc(a.item_title)} <span class="badge ${a.status === 'pending' ? 'badge-yellow' : a.status === 'approved' ? 'badge-green' : 'badge-red'}">${esc(a.status)}</span></div>
+            <div class="item-meta">Submitted by <strong>${esc(a.submitted_by)}</strong> ${a.notes ? '· ' + esc(a.notes) : ''}</div>
+          </div>
+          <div><div class="item-meta">Old expiry</div><div style="font-weight:600;">${esc(a.current_expiry || '—')}</div></div>
+          <div><div class="item-meta">New expiry</div><div style="font-weight:700;color:var(--accent);">${esc(a.new_expiry_date)}</div></div>
+          <div class="item-meta">${esc(a.review_note || (a.status === 'pending' ? 'Awaiting manager' : ''))}</div>
+          <div class="row-actions">
+            ${
+              a.status === 'pending'
+                ? `<button class="btn btn-accent btn-sm" data-action="approve" data-id="${a.id}">Approve</button>
+                   <button class="btn btn-danger btn-sm" data-action="reject" data-id="${a.id}">Reject</button>`
+                : `<span class="badge badge-gray">Reviewed</span>`
+            }
+          </div>
+        </div>`
+      )
+      .join('');
+  }
+
+  function renderCalendar() {
+    const y = STATE.calDate.getFullYear();
+    const m = STATE.calDate.getMonth();
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    $('cal-month-label').textContent = `${monthNames[m]} ${y}`;
+
+    const firstDay = new Date(y, m, 1).getDay();
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const prevMonthDays = new Date(y, m, 0).getDate();
+
+    const byDate = {};
+    STATE.items.forEach((it) => {
+      if (!byDate[it.expiry_date]) byDate[it.expiry_date] = [];
+      byDate[it.expiry_date].push(it);
+    });
+
+    const headers = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="cal-head">${d}</div>`).join('');
+    let cells = '';
+    const totalCells = Math.ceil((firstDay + daysInMonth) / 7) * 7;
+
+    for (let i = 0; i < totalCells; i++) {
+      let dayNum, iso, dim = false;
+      if (i < firstDay) {
+        dayNum = prevMonthDays - firstDay + 1 + i;
+        dim = true;
+        const pm = m === 0 ? 12 : m;
+        const py = m === 0 ? y - 1 : y;
+        iso = `${py}-${pad2(pm)}-${pad2(dayNum)}`;
+      } else if (i >= firstDay + daysInMonth) {
+        dayNum = i - (firstDay + daysInMonth) + 1;
+        dim = true;
+        const nm = m === 11 ? 1 : m + 2;
+        const ny = m === 11 ? y + 1 : y;
+        iso = `${ny}-${pad2(nm)}-${pad2(dayNum)}`;
+      } else {
+        dayNum = i - firstDay + 1;
+        iso = `${y}-${pad2(m + 1)}-${pad2(dayNum)}`;
+      }
+      const evs = byDate[iso] || [];
+      const chips = evs
+        .map((it) => {
+          const st = statusOf(it);
+          const bg = st.key === 'expired' ? '#fef2f2;color:#dc2626' : st.key === 'soon' ? '#fffbeb;color:#b45309' : '#ecfdf5;color:#059669';
+          return `<span class="cal-chip" style="background:${bg};" data-action="detail" data-id="${it.id}">${esc(it.title)}</span>`;
+        })
+        .join('');
+      cells += `<div class="cal-cell ${dim ? 'dim' : ''}"><div class="cal-num">${dayNum}</div>${chips}</div>`;
+    }
+    $('calendar-grid').innerHTML = `<div class="cal-grid">${headers}${cells}</div>`;
+  }
+
+  function renderEmployees() {
+    const limit = STATE.user?.employee_limit || 1;
+    $('emp-limit-sub').textContent = `Plan usage: ${STATE.employees.length} / ${limit} staff/vendor(s)`;
+    const grid = $('employees-grid');
+    if (!STATE.employees.length) {
+      grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted);">No staff or vendors added yet.</div>`;
+      return;
+    }
+    grid.innerHTML = STATE.employees
+      .map((e) => {
+        const linkedCount = STATE.items.filter((it) => Number(it.employee_id) === Number(e.id)).length;
+        return `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+            <div>
+              <h3 style="margin-bottom:2px;">${esc(e.name)}</h3>
+              <div style="font-size:12px;color:var(--muted);">${esc(e.role_title || e.type)} ${e.branch_name ? '· ' + esc(e.branch_name) : ''}</div>
+            </div>
+            <span class="badge badge-blue">${esc(e.type)}</span>
+          </div>
+          <div style="font-size:12.5px;color:var(--muted);margin:12px 0;">
+            <div>${esc(e.email || 'No email')}</div>
+            <div style="margin-top:4px;font-weight:600;color:var(--text);">${linkedCount} linked document(s)</div>
+          </div>
+          <button class="btn btn-danger btn-sm" data-action="del-emp" data-id="${e.id}">Remove</button>
+        </div>`;
+      })
+      .join('');
+  }
+
+  function renderCategoriesAndBranches() {
+    $('categories-list').innerHTML = STATE.categories.length
+      ? STATE.categories
+          .map(
+            (c) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);">
+            <span style="display:flex;align-items:center;gap:8px;font-weight:600;">
+              <span style="width:12px;height:12px;border-radius:50%;background:${esc(c.color || '#059669')};display:inline-block;"></span>
+              ${esc(c.name)}
+            </span>
+            <button class="btn btn-danger btn-sm" data-action="del-cat" data-id="${c.id}">×</button>
+          </div>`
+          )
+          .join('')
+      : `<div class="empty-state" style="padding:14px 0;">No categories yet.</div>`;
+
+    $('branches-list').innerHTML = STATE.branches.length
+      ? STATE.branches
+          .map(
+            (b) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);">
+            <div><strong style="font-size:13.5px;">${esc(b.name)}</strong> <span style="font-size:12px;color:var(--muted);">${esc(b.location || '')}</span></div>
+            <button class="btn btn-danger btn-sm" data-action="del-branch" data-id="${b.id}">×</button>
+          </div>`
+          )
+          .join('')
+      : `<div class="empty-state" style="padding:14px 0;">No branches yet.</div>`;
+  }
+
+  function renderBudget() {
+    let c30 = 0, c90 = 0, c365 = 0;
+    const byCat = {};
+    STATE.items.forEach((it) => {
+      const left = daysLeft(it.expiry_date);
+      const cost = Number(it.renewal_cost || 0);
+      if (left <= 30) c30 += cost;
+      if (left <= 90) c90 += cost;
+      if (left <= 365) {
+        c365 += cost;
+        byCat[it.category] = (byCat[it.category] || 0) + cost;
+      }
+    });
+    $('bud-30').textContent = money(c30);
+    $('bud-90').textContent = money(c90);
+    $('bud-365').textContent = money(c365);
+    $('bud-avg').textContent = money(c365 / 12);
+
+    const entries = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+    const el = $('budget-breakdown');
+    if (!entries.length || c365 === 0) {
+      el.innerHTML = `<div class="empty-state" style="padding:16px 0;">Add renewal costs to documents to see category breakdown.</div>`;
+      return;
+    }
+    el.innerHTML = entries
+      .map(([cat, total]) => {
+        const pct = Math.round((total / c365) * 100);
+        return `
+        <div style="margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600;">
+            <span>${esc(cat)}</span><span>${money(total)} (${pct}%)</span>
+          </div>
+          <div class="progress"><div class="progress-fill" style="width:${pct}%"></div></div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  function renderAudit() {
+    const el = $('audit-list');
+    if (!STATE.auditLogs.length) {
+      el.innerHTML = `<div class="empty-state">No activity recorded yet.</div>`;
+      return;
+    }
+    el.innerHTML = STATE.auditLogs
+      .map(
+        (l) => `
+        <div style="padding:12px 18px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div>
+            <span class="badge badge-gray" style="margin-right:6px;">${esc(l.action)}</span>
+            <strong>${esc(l.actor)}</strong> — <span style="color:var(--muted);">${esc(l.details || '')}</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);">${esc(String(l.created_at || '').slice(0, 16).replace('T', ' '))}</div>
+        </div>`
+      )
+      .join('');
+  }
+
+  function renderNotifications() {
+    const unread = STATE.notifications.filter((n) => !n.is_read).length;
+    $('notif-dot').classList.toggle('hidden', unread === 0);
+    const list = $('notif-list');
+    if (!STATE.notifications.length) {
+      list.innerHTML = `<div class="empty-state" style="padding:20px;">No alerts yet.</div>`;
+      return;
+    }
+    list.innerHTML = STATE.notifications
+      .map(
+        (n) => `
+        <div class="notif-item ${n.is_read ? '' : 'unread'}">
+          <div style="font-weight:600;">${esc(n.title)}</div>
+          <div style="color:var(--muted);margin-top:2px;">${esc(n.message)}</div>
+          <small>${esc(String(n.created_at || '').slice(0, 16).replace('T', ' '))}</small>
+        </div>`
+      )
+      .join('');
+  }
+
+  function renderSettings() {
+    $('set-company').value = STATE.user.company_name || '';
+    $('set-email').value = STATE.user.alert_email || '';
+    $('set-days').value = STATE.user.reminder_days || '60,30,7,1';
+    $('set-escalation').value = STATE.user.escalation_days || 7;
+    const limit = STATE.user.item_limit || 15;
+    const used = STATE.items.length;
+    const pct = Math.min(100, Math.round((used / limit) * 100));
+    $('usage-text').textContent = `${String(STATE.user.plan || 'free').toUpperCase()} Plan · ${STATE.user.employee_limit || 1} Employee · ${limit} Items`;
+    $('usage-fill').style.width = `${pct}%`;
+    $('usage-count').textContent = `${used} / ${limit} items used`;
+  }
+
+  // ── Modals ──
+  function openModal(id) {
+    $(id).classList.remove('hidden');
+  }
+  function closeModal(id) {
+    $(id).classList.add('hidden');
+  }
+
+  function openItemModal(item = null) {
+    $('ocr-status').classList.add('hidden');
+    $('item-form').reset();
+    $('item-id').value = item ? item.id : '';
+    $('item-file-name').value = item?.file_name || '';
+    $('modal-title').textContent = item ? 'Edit Document' : 'Add Document';
+    if (item) {
+      $('item-title').value = item.title || '';
+      $('item-category').value = item.category || 'License';
+      $('item-branch').value = item.branch_name || '';
+      $('item-employee').value = item.employee_id || '';
+      $('item-entity').value = item.entity_name || '';
+      $('item-notice').value = item.notice_date || '';
+      $('item-expiry').value = item.expiry_date || '';
+      $('item-grace').value = item.grace_date || '';
+      $('item-type').value = item.deadline_type || 'hard';
+      $('item-cost').value = item.renewal_cost ?? '';
+      $('item-owner-email').value = item.owner_email || '';
+      $('item-notes').value = item.notes || '';
+    }
+    openModal('item-modal');
+  }
+
+  async function openDetailModal(itemId) {
+    const item = STATE.items.find((i) => Number(i.id) === Number(itemId));
+    if (!item) return;
+    STATE.activeItemId = item.id;
+    const st = statusOf(item);
+    $('detail-title').textContent = item.title;
+    $('detail-summary').innerHTML = `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <span class="badge ${st.cls}">${esc(st.label)}</span>
+        <span class="badge ${item.deadline_type === 'hard' ? 'badge-red' : 'badge-gray'}">${item.deadline_type === 'hard' ? 'Hard Deadline' : 'Soft Deadline'}</span>
+        <span class="badge badge-blue">${esc(item.category)}</span>
+      </div>
+      <div style="font-size:13px;color:var(--muted);">
+        Expiry: <strong style="color:var(--text);">${esc(item.expiry_date)}</strong> ·
+        Cost: <strong style="color:var(--text);">${money(item.renewal_cost)}</strong> ·
+        ${esc(item.entity_name || '')} ${item.branch_name ? '(' + esc(item.branch_name) + ')' : ''}
+      </div>`;
+
+    $('renew-new-date').value = todayIso(365);
+    $('renew-new-cost').value = item.renewal_cost || 0;
+    renderChecklist(item);
+
+    const histEl = $('detail-history');
+    histEl.innerHTML = 'Loading history...';
+    openModal('detail-modal');
+
+    try {
+      let hist = [];
+      if (STATE.mode === 'demo') {
+        hist = STATE.demoHistory[item.id] || [];
+      } else {
+        const res = await api(`/items/${item.id}/history`);
+        hist = res.history || [];
+      }
+      if (!hist.length) {
+        histEl.innerHTML = 'No previous versions archived yet.';
+      } else {
+        histEl.innerHTML = hist
+          .map(
+            (h) => `
+            <div style="padding:7px 0;border-bottom:1px solid var(--surface-2);">
+              <strong>${esc(h.old_expiry_date || '—')} → ${esc(h.new_expiry_date || '—')}</strong> (${money(h.renewal_cost)})<br/>
+              <small>${esc(h.changed_by)} · ${esc(h.notes || '')} · ${esc(String(h.created_at || '').slice(0, 10))}</small>
+            </div>`
+          )
+          .join('');
+      }
+    } catch (e) {
+      histEl.innerHTML = `Could not load history: ${esc(e.message)}`;
+    }
+  }
+
+  function renderChecklist(item) {
+    const list = parseChecklist(item.checklist_json);
+    const el = $('detail-checklist');
+    if (!list.length) {
+      el.innerHTML = `<div style="font-size:12.5px;color:var(--muted);padding:4px 0;">No renewal steps added yet.</div>`;
+      return;
+    }
+    el.innerHTML = list
+      .map(
+        (c, idx) => `
+        <div class="check-item ${c.done ? 'done' : ''}">
+          <input type="checkbox" ${c.done ? 'checked' : ''} data-check-idx="${idx}" />
+          <span style="flex:1;">${esc(c.text)}</span>
+          <button class="btn btn-sm" style="color:var(--red);padding:2px 6px;" data-del-check="${idx}">×</button>
+        </div>`
+      )
+      .join('');
+  }
+
+  async function saveChecklist(item, list) {
+    item.checklist_json = JSON.stringify(list);
+    if (STATE.mode === 'demo') {
+      saveDemoState();
+    } else {
+      await api(`/items/${item.id}/checklist`, { method: 'PUT', body: JSON.stringify({ checklist: list }) });
+    }
+    renderChecklist(item);
+    renderItems();
+  }
+
+  // ── Bulk CSV Parser ──
+  function parseCsvLine(line) {
+    const out = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"' && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = !inQuotes;
+      } else if (ch === ',' && !inQuotes) {
+        out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  }
+
+  // ── Magic Link Public View ──
+  async function initMagicView() {
+    $('auth-view').classList.add('hidden');
+    $('app-view').classList.add('hidden');
+    $('magic-view').classList.remove('hidden');
+
+    if (STATE.magicToken.startsWith('demo-')) {
+      $('magic-item-title').textContent = 'Demo Renewal Upload';
+      $('magic-item-sub').textContent = 'Drop a certificate photo — OCR runs directly in your browser.';
+      return;
+    }
+
+    try {
+      const res = await api(`/magic/${STATE.magicToken}`);
+      const link = res.link;
+      $('magic-item-title').textContent = link.title;
+      $('magic-item-sub').textContent = `${link.company_name} · Current expiry: ${link.expiry_date}. Uploads go to Approvals Queue.`;
+      if (link.used_at) {
+        $('magic-form').innerHTML = `<div class="ocr-status ok">This upload link has already been submitted for manager review.</div>`;
+      }
+    } catch (e) {
+      $('magic-item-title').textContent = 'Link Unavailable';
+      $('magic-item-sub').textContent = e.message;
+      $('magic-form').classList.add('hidden');
+      $('magic-dropzone').classList.add('hidden');
+    }
+  }
+
+  // ── Event Wiring ──
+  function wireEvents() {
+    // Auth Tabs
+    $('tab-login').addEventListener('click', () => {
+      $('tab-login').classList.add('active');
+      $('tab-signup').classList.remove('active');
+      $('login-form').classList.remove('hidden');
+      $('signup-form').classList.add('hidden');
+    });
+    $('tab-signup').addEventListener('click', () => {
+      $('tab-signup').classList.add('active');
+      $('tab-login').classList.remove('active');
+      $('signup-form').classList.remove('hidden');
+      $('login-form').classList.add('hidden');
+    });
+
+    $('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      await withLoading(btn, 'Signing in...', async () => {
+        try {
+          const res = await api('/auth/login', {
+            method: 'POST',
+            body: JSON.stringify({ email: $('login-email').value, password: $('login-password').value }),
+          });
+          STATE.mode = 'cloudflare-d1';
+          STATE.token = res.token;
+          localStorage.setItem('rp_v3_token', res.token);
+          await loadWorkspace();
+          toast('Signed in successfully');
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    });
+
+    $('signup-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      await withLoading(btn, 'Creating...', async () => {
+        try {
+          const res = await api('/auth/signup', {
+            method: 'POST',
+            body: JSON.stringify({
+              company_name: $('signup-company').value,
+              name: $('signup-name').value,
+              email: $('signup-email').value,
+              password: $('signup-password').value,
+            }),
+          });
+          STATE.mode = 'cloudflare-d1';
+          STATE.token = res.token;
+          localStorage.setItem('rp_v3_token', res.token);
+          await loadWorkspace();
+          toast('Workspace created!');
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    });
+
+    $('demo-btn').addEventListener('click', async () => {
+      STATE.mode = 'demo';
+      await loadWorkspace();
+      toast('Interactive Demo Workspace loaded');
+    });
+
+    $('logout-btn').addEventListener('click', async () => {
+      if (STATE.mode === 'cloudflare-d1') {
+        try { await api('/auth/logout', { method: 'POST' }); } catch {}
+      }
+      STATE.token = '';
+      STATE.user = null;
+      localStorage.removeItem('rp_v3_token');
+      showAuth();
+      toast('Logged out');
+    });
+
+    // Sidebar collapse & mobile drawer
+    if (localStorage.getItem('rp_sb_collapsed') === '1') {
+      $('sidebar').classList.add('collapsed');
+    }
+    $('sb-collapse-btn').addEventListener('click', () => {
+      const collapsed = $('sidebar').classList.toggle('collapsed');
+      localStorage.setItem('rp_sb_collapsed', collapsed ? '1' : '0');
+    });
+    $('mobile-menu-btn').addEventListener('click', () => {
+      $('sidebar').classList.add('mobile-open');
+      $('mobile-backdrop').classList.add('open');
+    });
+    $('mobile-backdrop').addEventListener('click', () => {
+      $('sidebar').classList.remove('mobile-open');
+      $('mobile-backdrop').classList.remove('open');
+    });
+
+    document.querySelectorAll('.sb-item[data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    // Close modal buttons + Escape key
+    document.querySelectorAll('[data-close]').forEach((btn) => {
+      btn.addEventListener('click', () => closeModal(btn.dataset.close));
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        document.querySelectorAll('.modal-backdrop:not(.hidden)').forEach((m) => m.classList.add('hidden'));
+        $('notif-drawer').classList.add('hidden');
+      }
+    });
+
+    // Topbar actions
+    $('add-item-btn').addEventListener('click', () => openItemModal(null));
+    $('bell-btn').addEventListener('click', () => $('notif-drawer').classList.toggle('hidden'));
+    $('mark-read-btn').addEventListener('click', async () => {
+      if (STATE.mode === 'demo') {
+        STATE.notifications.forEach((n) => (n.is_read = 1));
+        saveDemoState();
+      } else {
+        await api('/notifications/read-all', { method: 'POST' });
+        STATE.notifications.forEach((n) => (n.is_read = 1));
+      }
+      renderNotifications();
+    });
+
+    // Exports
+    $('csv-btn').addEventListener('click', () => {
+      const header = ['title', 'category', 'branch_name', 'entity_name', 'expiry_date', 'deadline_type', 'renewal_cost', 'owner_email'];
+      const rows = STATE.items.map((it) =>
+        header.map((k) => `"${String(it[k] ?? '').replace(/"/g, '""')}"`).join(',')
+      );
+      const blob = new Blob([[header.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'renewping-export.csv';
+      a.click();
+      toast('CSV exported');
+    });
+    $('pdf-btn').addEventListener('click', () => {
+      switchView('dashboard');
+      setTimeout(() => window.print(), 150);
+    });
+    $('ics-btn').addEventListener('click', async () => {
+      if (STATE.mode === 'demo') {
+        const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//RenewPing//Demo//EN'];
+        STATE.items.forEach((it) => {
+          const dt = String(it.expiry_date || '').replace(/-/g, '');
+          if (dt.length !== 8) return;
+          lines.push('BEGIN:VEVENT', `DTSTART;VALUE=DATE:${dt}`, `DTEND;VALUE=DATE:${dt}`, `SUMMARY:${it.title}`, 'END:VEVENT');
+        });
+        lines.push('END:VCALENDAR');
+        const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'renewping-calendar.ics';
+        a.click();
+        toast('.ics calendar downloaded');
+        return;
+      }
+      try {
+        const res = await fetch('/api/calendar.ics', { headers: STATE.token ? { Authorization: `Bearer ${STATE.token}` } : {} });
+        const text = await res.text();
+        const blob = new Blob([text], { type: 'text/calendar' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'renewping-calendar.ics';
+        a.click();
+        toast('.ics calendar downloaded');
+      } catch {
+        toast('Could not download .ics file');
+      }
+    });
+
+    // Filters & Search
+    document.querySelectorAll('.pill[data-filter]').forEach((p) => {
+      p.addEventListener('click', () => {
+        document.querySelectorAll('.pill[data-filter]').forEach((x) => x.classList.remove('active'));
+        p.classList.add('active');
+        STATE.filterStatus = p.dataset.filter;
+        renderItems();
+      });
+    });
+    $('cat-filter').addEventListener('change', (e) => { STATE.filterCat = e.target.value; renderItems(); });
+    $('branch-filter').addEventListener('change', (e) => { STATE.filterBranch = e.target.value; renderItems(); });
+    $('search-input').addEventListener('input', (e) => { STATE.searchQuery = e.target.value; renderItems(); });
+
+    // Calendar navigation
+    $('cal-prev').addEventListener('click', () => { STATE.calDate.setMonth(STATE.calDate.getMonth() - 1); renderCalendar(); });
+    $('cal-next').addEventListener('click', () => { STATE.calDate.setMonth(STATE.calDate.getMonth() + 1); renderCalendar(); });
+    $('cal-today').addEventListener('click', () => { STATE.calDate = new Date(new Date().getFullYear(), new Date().getMonth(), 1); renderCalendar(); });
+
+    // Delegated click actions across views
+    document.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const id = parseInt(btn.dataset.id, 10);
+
+      if (action === 'goto-approvals') return switchView('approvals');
+      if (action === 'detail') return openDetailModal(id);
+      if (action === 'edit') return openItemModal(STATE.items.find((i) => Number(i.id) === id));
+      if (action === 'delete') {
+        if (!confirm('Delete this document permanently?')) return;
+        try {
+          if (STATE.mode === 'demo') {
+            STATE.items = STATE.items.filter((i) => Number(i.id) !== id);
+            addDemoAudit('ITEM_DELETED', `ID ${id}`);
+          } else {
+            await api(`/items/${id}`, { method: 'DELETE' });
+          }
+          await refreshWorkspace();
+          toast('Document deleted');
+        } catch (err) { toast(err.message); }
+      }
+      if (action === 'magic') {
+        try {
+          let token = `demo-${id}`;
+          if (STATE.mode === 'cloudflare-d1') {
+            const res = await api(`/items/${id}/magic-link`, { method: 'POST' });
+            token = res.token;
+          }
+          const url = `${window.location.origin}/?upload=${token}`;
+          $('magic-link-url').value = url;
+          openModal('magic-modal');
+        } catch (err) { toast(err.message); }
+      }
+      if (action === 'approve' || action === 'reject') {
+        const note = prompt(action === 'approve' ? 'Optional approval note:' : 'Reason for rejection:', action === 'approve' ? 'Verified' : 'Blurry/incorrect date');
+        if (note === null) return;
+        try {
+          if (STATE.mode === 'demo') {
+            const app = STATE.approvals.find((a) => Number(a.id) === id);
+            if (app) {
+              app.status = action === 'approve' ? 'approved' : 'rejected';
+              app.review_note = note;
+              if (action === 'approve') {
+                const it = STATE.items.find((x) => Number(x.id) === Number(app.item_id));
+                if (it) {
+                  if (!STATE.demoHistory[it.id]) STATE.demoHistory[it.id] = [];
+                  STATE.demoHistory[it.id].unshift({ old_expiry_date: it.expiry_date, new_expiry_date: app.new_expiry_date, renewal_cost: it.renewal_cost || 0, changed_by: app.submitted_by, notes: note, created_at: new Date().toISOString() });
+                  it.expiry_date = app.new_expiry_date;
+                }
+              }
+              addDemoAudit(action === 'approve' ? 'APPROVAL_APPROVED' : 'APPROVAL_REJECTED', note);
+            }
+          } else {
+            await api(`/approvals/${id}`, { method: 'POST', body: JSON.stringify({ action, review_note: note }) });
+          }
+          await refreshWorkspace();
+          toast(action === 'approve' ? 'Approved & archived!' : 'Submission rejected');
+        } catch (err) { toast(err.message); }
+      }
+      if (action === 'del-emp') {
+        try {
+          if (STATE.mode === 'demo') STATE.employees = STATE.employees.filter((x) => Number(x.id) !== id);
+          else await api(`/employees/${id}`, { method: 'DELETE' });
+          await refreshWorkspace();
+          toast('Removed');
+        } catch (err) { toast(err.message); }
+      }
+      if (action === 'del-cat') {
+        try {
+          if (STATE.mode === 'demo') STATE.categories = STATE.categories.filter((x) => Number(x.id) !== id);
+          else await api(`/categories/${id}`, { method: 'DELETE' });
+          await refreshWorkspace();
+          toast('Category removed');
+        } catch (err) { toast(err.message); }
+      }
+      if (action === 'del-branch') {
+        try {
+          if (STATE.mode === 'demo') STATE.branches = STATE.branches.filter((x) => Number(x.id) !== id);
+          else await api(`/branches/${id}`, { method: 'DELETE' });
+          await refreshWorkspace();
+          toast('Branch removed');
+        } catch (err) { toast(err.message); }
+      }
+    });
+
+    // Magic modal buttons
+    $('copy-magic-link').addEventListener('click', () => {
+      navigator.clipboard?.writeText($('magic-link-url').value);
+      toast('Magic link copied!');
+    });
+    $('open-magic-preview').addEventListener('click', () => {
+      window.open($('magic-link-url').value, '_blank');
+    });
+
+    // OCR Dropzone (Add/Edit Item Modal)
+    const drop = $('ocr-dropzone');
+    const fileInput = $('ocr-file-input');
+    drop.addEventListener('click', () => fileInput.click());
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      drop.classList.remove('drag');
+      if (e.dataTransfer.files[0]) handleOcrFile(e.dataTransfer.files[0], $('ocr-status'), $('item-expiry'), $('item-title'), $('item-file-name'));
+    });
+    fileInput.addEventListener('change', (e) => {
+      if (e.target.files[0]) handleOcrFile(e.target.files[0], $('ocr-status'), $('item-expiry'), $('item-title'), $('item-file-name'));
+    });
+
+    // OCR Dropzone (Public Magic View)
+    const mDrop = $('magic-dropzone');
+    const mFile = $('magic-file-input');
+    mDrop.addEventListener('click', () => mFile.click());
+    mFile.addEventListener('change', (e) => {
+      if (e.target.files[0]) handleOcrFile(e.target.files[0], $('magic-ocr-status'), $('magic-expiry'), null, null);
+    });
+    $('magic-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      await withLoading(btn, 'Submitting...', async () => {
+        if (STATE.magicToken.startsWith('demo-')) {
+          toast('Demo submission complete! (In live mode this enters Approvals Queue)');
+          return;
+        }
+        try {
+          await api(`/magic/${STATE.magicToken}`, {
+            method: 'POST',
+            body: JSON.stringify({
+              uploader_name: $('magic-uploader').value,
+              expiry_date: $('magic-expiry').value,
+              notes: $('magic-notes').value,
+              file_name: mFile.files[0]?.name || '',
+            }),
+          });
+          $('magic-form').innerHTML = `<div class="ocr-status ok">Submitted! The manager will review and approve it in RenewPing.</div>`;
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    // Save Item Form
+    $('item-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const id = $('item-id').value;
+      const payload = {
+        title: $('item-title').value.trim(),
+        category: $('item-category').value,
+        branch_name: $('item-branch').value,
+        employee_id: $('item-employee').value || null,
+        entity_name: $('item-entity').value.trim(),
+        notice_date: $('item-notice').value || null,
+        expiry_date: $('item-expiry').value,
+        grace_date: $('item-grace').value || null,
+        deadline_type: $('item-type').value,
+        renewal_cost: Number($('item-cost').value || 0),
+        owner_email: $('item-owner-email').value.trim(),
+        notes: $('item-notes').value.trim(),
+        file_name: $('item-file-name').value || null,
+      };
+      const btn = e.target.querySelector('button[type="submit"]');
+      await withLoading(btn, 'Saving...', async () => {
+        try {
+          if (STATE.mode === 'demo') {
+            if (id) {
+              const idx = STATE.items.findIndex((x) => Number(x.id) === Number(id));
+              if (idx >= 0) STATE.items[idx] = { ...STATE.items[idx], ...payload };
+              addDemoAudit('ITEM_UPDATED', payload.title);
+            } else {
+              if (STATE.items.length >= STATE.user.item_limit) throw new Error(`Demo limit (${STATE.user.item_limit} items) reached.`);
+              STATE.items.push({ id: Date.now(), checklist_json: '[]', ...payload });
+              addDemoAudit('ITEM_CREATED', payload.title);
+            }
+          } else {
+            if (id) await api(`/items/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+            else await api('/items', { method: 'POST', body: JSON.stringify(payload) });
+          }
+          closeModal('item-modal');
+          await refreshWorkspace();
+          toast(id ? 'Document updated' : 'Document added');
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    // Checklist actions inside Detail Modal
+    $('add-check-btn').addEventListener('click', async () => {
+      const val = $('new-check-step').value.trim();
+      if (!val) return;
+      const item = STATE.items.find((i) => Number(i.id) === Number(STATE.activeItemId));
+      if (!item) return;
+      const list = parseChecklist(item.checklist_json);
+      list.push({ text: val, done: false });
+      $('new-check-step').value = '';
+      await saveChecklist(item, list);
+    });
+    $('detail-checklist').addEventListener('change', async (e) => {
+      if (e.target.dataset.checkIdx === undefined) return;
+      const item = STATE.items.find((i) => Number(i.id) === Number(STATE.activeItemId));
+      if (!item) return;
+      const list = parseChecklist(item.checklist_json);
+      const idx = parseInt(e.target.dataset.checkIdx, 10);
+      if (list[idx]) list[idx].done = e.target.checked;
+      await saveChecklist(item, list);
+    });
+    $('detail-checklist').addEventListener('click', async (e) => {
+      if (e.target.dataset.delCheck === undefined) return;
+      const item = STATE.items.find((i) => Number(i.id) === Number(STATE.activeItemId));
+      if (!item) return;
+      const list = parseChecklist(item.checklist_json);
+      list.splice(parseInt(e.target.dataset.delCheck, 10), 1);
+      await saveChecklist(item, list);
+    });
+
+    // Mark Renewed Form
+    $('renew-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const item = STATE.items.find((i) => Number(i.id) === Number(STATE.activeItemId));
+      if (!item) return;
+      const newDate = $('renew-new-date').value;
+      const newCost = Number($('renew-new-cost').value || 0);
+      const btn = e.target.querySelector('button[type="submit"]');
+      await withLoading(btn, 'Renewing...', async () => {
+        try {
+          if (STATE.mode === 'demo') {
+            if (!STATE.demoHistory[item.id]) STATE.demoHistory[item.id] = [];
+            STATE.demoHistory[item.id].unshift({ old_expiry_date: item.expiry_date, new_expiry_date: newDate, renewal_cost: newCost, changed_by: STATE.user.name, notes: 'Marked as renewed', created_at: new Date().toISOString() });
+            item.expiry_date = newDate;
+            item.renewal_cost = newCost;
+            addDemoAudit('ITEM_RENEWED', `${item.title} -> ${newDate}`);
+          } else {
+            await api(`/items/${item.id}/renew`, { method: 'POST', body: JSON.stringify({ new_expiry_date: newDate, renewal_cost: newCost }) });
+          }
+          await refreshWorkspace();
+          openDetailModal(item.id);
+          toast('Renewed & old version archived!');
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    // Employee modal & save
+    $('add-emp-btn').addEventListener('click', () => { $('emp-form').reset(); openModal('emp-modal'); });
+    $('emp-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        name: $('emp-name').value.trim(),
+        type: $('emp-type').value,
+        role_title: $('emp-role').value.trim(),
+        email: $('emp-email').value.trim(),
+        branch_name: $('emp-branch').value,
+      };
+      try {
+        if (STATE.mode === 'demo') {
+          if (STATE.employees.length >= (STATE.user.employee_limit || 1)) {
+            throw new Error(`Free plan limit: ${STATE.user.employee_limit} employee. Upgrade to Starter ($12-$15/mo) for 15.`);
+          }
+          STATE.employees.push({ id: Date.now(), ...payload });
+          addDemoAudit('EMPLOYEE_ADDED', payload.name);
+        } else {
+          await api('/employees', { method: 'POST', body: JSON.stringify(payload) });
+        }
+        closeModal('emp-modal');
+        await refreshWorkspace();
+        toast('Added to directory');
+      } catch (err) { toast(err.message); }
+    });
+
+    // Categories & Branches CRUD
+    $('cat-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = $('new-cat-name').value.trim();
+      const color = $('new-cat-color').value;
+      if (!name) return;
+      try {
+        if (STATE.mode === 'demo') {
+          STATE.categories.push({ id: Date.now(), name, color });
+          addDemoAudit('CATEGORY_CREATED', name);
+        } else {
+          await api('/categories', { method: 'POST', body: JSON.stringify({ name, color }) });
+        }
+        $('new-cat-name').value = '';
+        await refreshWorkspace();
+        toast('Category added');
+      } catch (err) { toast(err.message); }
+    });
+
+    $('branch-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = $('new-branch-name').value.trim();
+      const location = $('new-branch-loc').value.trim();
+      if (!name) return;
+      try {
+        if (STATE.mode === 'demo') {
+          STATE.branches.push({ id: Date.now(), name, location });
+          addDemoAudit('BRANCH_CREATED', name);
+        } else {
+          await api('/branches', { method: 'POST', body: JSON.stringify({ name, location }) });
+        }
+        $('new-branch-name').value = '';
+        $('new-branch-loc').value = '';
+        await refreshWorkspace();
+        toast('Branch added');
+      } catch (err) { toast(err.message); }
+    });
+
+    // Bulk CSV Import
+    $('bulk-btn').addEventListener('click', () => {
+      STATE.csvRows = [];
+      $('csv-import-file').value = '';
+      $('csv-preview').textContent = '';
+      $('csv-confirm-btn').disabled = true;
+      openModal('csv-modal');
+    });
+    $('csv-import-file').addEventListener('change', async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const text = await f.text();
+      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      if (lines.length < 2) {
+        $('csv-preview').textContent = 'CSV needs a header row and at least 1 data row.';
+        return;
+      }
+      const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
+      const valid = [];
+      let bad = 0;
+      for (let i = 1; i < lines.length; i++) {
+        const cols = parseCsvLine(lines[i]);
+        const row = {};
+        headers.forEach((h, idx) => (row[h] = cols[idx] || ''));
+        if (row.title && isValidDate(row.expiry_date)) valid.push(row);
+        else bad++;
+      }
+      STATE.csvRows = valid;
+      $('csv-preview').textContent = `Found ${valid.length} valid row(s)${bad ? `, ${bad} invalid skipped` : ''}.`;
+      $('csv-confirm-btn').disabled = valid.length === 0;
+    });
+    $('csv-confirm-btn').addEventListener('click', async () => {
+      const btn = $('csv-confirm-btn');
+      await withLoading(btn, 'Importing...', async () => {
+        try {
+          if (STATE.mode === 'demo') {
+            let imp = 0;
+            for (const r of STATE.csvRows) {
+              if (STATE.items.length >= STATE.user.item_limit) break;
+              STATE.items.push({
+                id: Date.now() + imp,
+                title: r.title,
+                category: r.category || 'License',
+                expiry_date: r.expiry_date,
+                entity_name: r.entity_name || '',
+                renewal_cost: Number(r.renewal_cost || 0),
+                branch_name: r.branch_name || '',
+                deadline_type: 'hard',
+                checklist_json: '[]',
+              });
+              imp++;
+            }
+            addDemoAudit('BULK_IMPORT', `Imported ${imp} rows`);
+            toast(`Imported ${imp} row(s)`);
+          } else {
+            const res = await api('/items/bulk', { method: 'POST', body: JSON.stringify({ rows: STATE.csvRows }) });
+            toast(`Imported ${res.imported}, skipped ${res.skipped}`);
+          }
+          closeModal('csv-modal');
+          await refreshWorkspace();
+        } catch (err) { toast(err.message); }
+      });
+    });
+
+    // Settings Form
+    $('settings-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        company_name: $('set-company').value.trim(),
+        alert_email: $('set-email').value.trim(),
+        reminder_days: $('set-days').value.trim(),
+        escalation_days: parseInt($('set-escalation').value, 10) || 7,
+      };
+      try {
+        if (STATE.mode === 'demo') {
+          Object.assign(STATE.user, payload);
+          addDemoAudit('SETTINGS_UPDATED', payload.alert_email);
+        } else {
+          await api('/settings', { method: 'PUT', body: JSON.stringify(payload) });
+        }
+        await refreshWorkspace();
+        toast('Settings saved');
+      } catch (err) { toast(err.message); }
+    });
+
+    // Push Notifications & PWA
+    $('push-btn').addEventListener('click', async () => {
+      if (!('Notification' in window)) return toast('Notifications not supported in this browser.');
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') {
+        new Notification('RenewPing Alerts Enabled', { body: 'You will receive browser alerts for urgent renewals.' });
+        toast('Push alerts enabled!');
+      } else {
+        toast('Notification permission denied.');
+      }
+    });
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      STATE.deferredPwa = e;
+    });
+    $('install-pwa-btn').addEventListener('click', async () => {
+      if (STATE.deferredPwa) {
+        STATE.deferredPwa.prompt();
+        await STATE.deferredPwa.userChoice;
+        STATE.deferredPwa = null;
+      } else {
+        toast('Use your browser menu -> "Install app" or "Add to Home Screen".');
+      }
+    });
+  }
+
+  // ── Boot ──
+  async function boot() {
+    wireEvents();
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
+    if (STATE.magicToken) {
+      initMagicView();
+      return;
+    }
+
+    try {
+      const h = await fetch('/api/health').then((r) => r.json());
+      if (h.ok && h.mode === 'cloudflare-d1') {
+        STATE.mode = 'cloudflare-d1';
+        $('backend-mode-pill').textContent = 'Connected: Cloudflare D1 (Live v3)';
+        if (STATE.token) {
+          try {
+            await loadWorkspace();
+            return;
+          } catch {
+            STATE.token = '';
+            localStorage.removeItem('rp_v3_token');
+          }
+        }
+        showAuth();
+        return;
+      }
+    } catch {
+      // Offline or static preview
+    }
+
+    STATE.mode = 'demo';
+    $('backend-mode-pill').textContent = 'Offline / Demo Mode Available';
+    showAuth();
+  }
+
+  boot();
+})();

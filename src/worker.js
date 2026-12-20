@@ -1,19 +1,12 @@
 /**
- * RenewPing — All-in-One Cloudflare Worker (v2.0.0)
- * ONE deploy runs EVERYTHING:
- *   1) Frontend website (./public via env.ASSETS)
- *   2) Multi-tenant REST API (/api/* backed by D1 env.DB)
- *   3) Daily automatic expiry reminder Cron (08:00 UTC = 1:00 PM PKT)
+ * RenewPing v3.0.0 — Unified Cloudflare Worker (Frontend + D1 API + Daily Cron)
+ * Multi-tenant isolation enforced via company_id on every authenticated query.
  */
 
 const json = (data, status = 200, extraHeaders = {}) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-      ...extraHeaders,
-    },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extraHeaders },
   });
 
 const err = (message, status = 400) => json({ ok: false, error: message }, status);
@@ -35,7 +28,12 @@ async function hashPassword(password, salt) {
   return Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function isValidDate(str) {
+  return typeof str === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(str) && !Number.isNaN(new Date(str + 'T00:00:00Z').getTime());
+}
+
 function daysUntil(dateStr) {
+  if (!isValidDate(dateStr)) return 9999;
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
   const target = new Date(dateStr + 'T00:00:00Z');
@@ -53,38 +51,53 @@ function getBearer(request) {
 async function requireAuth(request, env) {
   const token = getBearer(request);
   if (!token) return null;
-  const row = await env.DB.prepare(
+  return await env.DB.prepare(
     `SELECT s.token, s.user_id, s.company_id, u.name, u.email, u.role,
-            c.name AS company_name, c.plan, c.item_limit, c.alert_email, c.reminder_days, c.escalation_days
+            c.name AS company_name, c.plan, c.item_limit, c.employee_limit,
+            c.alert_email, c.reminder_days, c.escalation_days
      FROM sessions s
      JOIN users u ON u.id = s.user_id
      JOIN companies c ON c.id = s.company_id
      WHERE s.token = ? AND s.expires_at > datetime('now')`
   ).bind(token).first();
-  return row || null;
 }
 
 async function logAudit(env, companyId, itemId, actor, action, details = '') {
   await env.DB.prepare(
     `INSERT INTO audit_logs (company_id, item_id, actor, action, details) VALUES (?, ?, ?, ?, ?)`
-  ).bind(companyId, itemId || null, actor, action, details).run();
+  ).bind(companyId, itemId || null, String(actor || 'System'), String(action), String(details || '')).run();
 }
 
-async function createNotification(env, companyId, itemId, type, title, message) {
+async function notify(env, companyId, itemId, type, title, message) {
   await env.DB.prepare(
     `INSERT INTO notifications (company_id, item_id, type, title, message) VALUES (?, ?, ?, ?, ?)`
-  ).bind(companyId, itemId || null, type, title, message).run();
+  ).bind(companyId, itemId || null, type, String(title), String(message)).run();
 }
 
-async function sendEmailViaResend(env, to, subject, html) {
+async function seedCompanyDefaults(env, companyId) {
+  const cats = [
+    ['License', '#2563eb'],
+    ['Insurance', '#059669'],
+    ['Permit', '#d97706'],
+    ['Contract', '#7c3aed'],
+    ['Domain / SSL', '#0891b2'],
+    ['Certification', '#dc2626'],
+  ];
+  const stmts = cats.map(([name, color]) =>
+    env.DB.prepare(`INSERT INTO categories (company_id, name, color) VALUES (?, ?, ?)`).bind(companyId, name, color)
+  );
+  stmts.push(
+    env.DB.prepare(`INSERT INTO branches (company_id, name, location) VALUES (?, 'Head Office', 'Primary')`).bind(companyId)
+  );
+  await env.DB.batch(stmts);
+}
+
+async function sendEmail(env, to, subject, html) {
   if (!env.RESEND_API_KEY || !env.FROM_EMAIL || !to) return false;
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${env.RESEND_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ from: env.FROM_EMAIL, to: [to], subject, html }),
     });
     return res.ok;
@@ -94,10 +107,9 @@ async function sendEmailViaResend(env, to, subject, html) {
 }
 
 async function runDailyReminders(env) {
-  if (!env.DB) return { ok: false, error: 'DB binding missing' };
-
+  if (!env.DB) return { ok: false, error: 'DB missing' };
   const rows = await env.DB.prepare(
-    `SELECT i.*, c.alert_email, c.name AS company_name
+    `SELECT i.*, c.alert_email, c.name AS company_name, c.escalation_days
      FROM items i JOIN companies c ON c.id = i.company_id
      WHERE i.status = 'active'`
   ).all();
@@ -106,321 +118,430 @@ async function runDailyReminders(env) {
   for (const item of rows.results || []) {
     const left = daysUntil(item.expiry_date);
     const stages = String(item.reminder_days || '60,30,7,1')
-      .split(',')
-      .map((n) => parseInt(n.trim(), 10))
-      .filter((n) => !Number.isNaN(n))
-      .sort((a, b) => a - b);
+      .split(',').map((n) => parseInt(n.trim(), 10)).filter((n) => !Number.isNaN(n)).sort((a, b) => a - b);
 
-    let matchStage = null;
-    if (left <= 0) matchStage = 0;
+    let stage = null;
+    if (left <= 0) stage = 0;
     else {
       for (const s of stages) {
-        if (left <= s) {
-          matchStage = s;
-          break;
-        }
+        if (left <= s) { stage = s; break; }
       }
     }
+    if (stage === null || item.last_reminder_stage === stage) continue;
 
-    if (matchStage === null || item.last_reminder_stage === matchStage) continue;
+    const isEscalated = left <= Number(item.escalation_days || 7) || item.deadline_type === 'hard';
+    const label = left <= 0 ? `EXPIRED (${Math.abs(left)}d ago)` : `Due in ${left} day(s)`;
+    const tag = item.deadline_type === 'hard' ? '[HARD]' : '[SOFT]';
 
-    const label = left <= 0 ? `EXPIRED (${Math.abs(left)}d ago)` : `Expires in ${left} day(s)`;
-    await createNotification(
+    await notify(
       env,
       item.company_id,
       item.id,
       left <= 0 ? 'expired' : 'soon',
-      `${item.title}: ${label}`,
-      `${item.entity_name || item.category} — due ${item.expiry_date}`
+      `${tag} ${item.title} — ${label}`,
+      `${item.entity_name || item.category} (${item.branch_name || 'Main'}) · due ${item.expiry_date}`
     );
 
-    const to = item.owner_email || item.alert_email;
-    await sendEmailViaResend(
-      env,
-      to,
-      `[RenewPing] ${item.title} — ${label}`,
-      `<p>Hello,</p><p><strong>${item.title}</strong> (${item.category}) for <strong>${item.entity_name || item.company_name}</strong> is due on <strong>${item.expiry_date}</strong> (${label}).</p><p>Please renew and upload the updated document.</p>`
-    );
+    const recipients = new Set([item.owner_email, isEscalated ? item.alert_email : null].filter(Boolean));
+    for (const to of recipients) {
+      await sendEmail(
+        env,
+        to,
+        `[RenewPing] ${tag} ${item.title} — ${label}`,
+        `<p>Hello,</p><p><strong>${item.title}</strong> (${item.category}) for <strong>${item.entity_name || item.company_name}</strong> is due on <strong>${item.expiry_date}</strong> (${label}).</p>`
+      );
+    }
 
     await env.DB.prepare(
       `UPDATE items SET last_reminded_at = datetime('now'), last_reminder_stage = ? WHERE id = ?`
-    ).bind(matchStage, item.id).run();
-    await logAudit(env, item.company_id, item.id, 'System Cron', 'REMINDER_SENT', `${label} -> ${to || 'in-app'}`);
+    ).bind(stage, item.id).run();
+    await logAudit(env, item.company_id, item.id, 'System Cron', 'REMINDER_SENT', `${tag} ${label} -> ${Array.from(recipients).join(', ') || 'in-app'}`);
     sent++;
   }
-
   return { ok: true, reminders_dispatched: sent };
+}
+
+function escapeIcs(s) {
+  return String(s || '').replace(/[\r\n]+/g, ' ').replace(/([,;\\])/g, '\\$1');
 }
 
 async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({
-      ok: true,
-      mode: env.DB ? 'cloudflare-d1' : 'no-db',
-      runtime: 'unified-worker-v2',
-      hasR2: !!env.FILES,
-      hasEmail: !!env.RESEND_API_KEY,
-    });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '3.0.0' });
   }
+  if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
-  if (!env.DB) {
-    return err('D1 database binding (DB) not attached yet. Go to Worker Settings -> Bindings -> Add D1 named DB.', 503);
-  }
-
-  // ───── AUTH: SIGNUP ─────
+  // ── AUTH ──
   if (path === '/auth/signup' && method === 'POST') {
-    const body = await request.json();
-    const companyName = String(body.company_name || '').trim();
-    const name = String(body.name || '').trim();
-    const email = String(body.email || '').trim().toLowerCase();
-    const password = String(body.password || '');
+    const b = await request.json();
+    const companyName = String(b.company_name || '').trim();
+    const name = String(b.name || '').trim();
+    const email = String(b.email || '').trim().toLowerCase();
+    const password = String(b.password || '');
+    if (!companyName || !name || !email || password.length < 6) return err('Fill all fields (password min 6 chars).', 400);
 
-    if (!companyName || !name || !email || password.length < 6) {
-      return err('Fill all fields (password min 6 characters).', 400);
-    }
+    const dup = await env.DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(email).first();
+    if (dup) return err('Account with this email already exists.', 409);
 
-    const existing = await env.DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(email).first();
-    if (existing) return err('An account with this email already exists.', 409);
-
-    const compRes = await env.DB.prepare(
-      `INSERT INTO companies (name, plan, item_limit, alert_email) VALUES (?, 'free', 15, ?)`
+    const comp = await env.DB.prepare(
+      `INSERT INTO companies (name, plan, item_limit, employee_limit, alert_email) VALUES (?, 'free', 15, 1, ?)`
     ).bind(companyName, email).run();
-    const companyId = compRes.meta.last_row_id;
+    const companyId = comp.meta.last_row_id;
 
     const salt = randomToken(16);
     const hash = await hashPassword(password, salt);
-    const userRes = await env.DB.prepare(
+    const u = await env.DB.prepare(
       `INSERT INTO users (company_id, name, email, password_hash, password_salt, role) VALUES (?, ?, ?, ?, ?, 'owner')`
     ).bind(companyId, name, email, hash, salt).run();
-    const userId = userRes.meta.last_row_id;
+    const userId = u.meta.last_row_id;
+
+    await seedCompanyDefaults(env, companyId);
 
     const token = randomToken(24);
     const expires = new Date(Date.now() + 30 * 86400000).toISOString();
-    await env.DB.prepare(
-      `INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`
-    ).bind(token, userId, companyId, expires).run();
-
-    await logAudit(env, companyId, null, name, 'ACCOUNT_CREATED', `Workspace "${companyName}" created`);
-    await createNotification(env, companyId, null, 'system', 'Welcome to RenewPing', 'Free plan active (up to 15 tracked items). Add your first expiry item.');
+    await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, userId, companyId, expires).run();
+    await logAudit(env, companyId, null, name, 'ACCOUNT_CREATED', `Workspace "${companyName}" initialized`);
+    await notify(env, companyId, null, 'system', 'Welcome to RenewPing v3', 'Default categories and Head Office branch created.');
 
     return json(
-      {
-        ok: true,
-        token,
-        user: { id: userId, name, email, role: 'owner', company_id: companyId, company_name: companyName, plan: 'free', item_limit: 15 },
-      },
+      { ok: true, token, user: { id: userId, name, email, role: 'owner', company_id: companyId, company_name: companyName, plan: 'free', item_limit: 15, employee_limit: 1, alert_email: email, reminder_days: '60,30,7,1', escalation_days: 7 } },
       201,
       { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` }
     );
   }
 
-  // ───── AUTH: LOGIN ─────
   if (path === '/auth/login' && method === 'POST') {
-    const body = await request.json();
-    const email = String(body.email || '').trim().toLowerCase();
-    const password = String(body.password || '');
+    const b = await request.json();
+    const email = String(b.email || '').trim().toLowerCase();
+    const password = String(b.password || '');
     const user = await env.DB.prepare(
       `SELECT u.id, u.company_id, u.name, u.email, u.role, u.password_hash, u.password_salt,
-              c.name AS company_name, c.plan, c.item_limit, c.alert_email, c.reminder_days, c.escalation_days
-       FROM users u JOIN companies c ON c.id = u.company_id
-       WHERE u.email = ?`
+              c.name AS company_name, c.plan, c.item_limit, c.employee_limit, c.alert_email, c.reminder_days, c.escalation_days
+       FROM users u JOIN companies c ON c.id = u.company_id WHERE u.email = ?`
     ).bind(email).first();
-
     if (!user) return err('Invalid email or password.', 401);
-    const checkHash = await hashPassword(password, user.password_salt);
-    if (checkHash !== user.password_hash) return err('Invalid email or password.', 401);
+    const check = await hashPassword(password, user.password_salt);
+    if (check !== user.password_hash) return err('Invalid email or password.', 401);
 
     const token = randomToken(24);
     const expires = new Date(Date.now() + 30 * 86400000).toISOString();
-    await env.DB.prepare(
-      `INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`
-    ).bind(token, user.id, user.company_id, expires).run();
-
-    return json(
-      {
-        ok: true,
-        token,
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          role: user.role,
-          company_id: user.company_id,
-          company_name: user.company_name,
-          plan: user.plan,
-          item_limit: user.item_limit,
-          alert_email: user.alert_email,
-          reminder_days: user.reminder_days,
-          escalation_days: user.escalation_days,
-        },
-      },
-      200,
-      { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` }
-    );
+    await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, user.id, user.company_id, expires).run();
+    const { password_hash, password_salt, ...safeUser } = user;
+    return json({ ok: true, token, user: safeUser }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` });
   }
 
-  // ───── AUTH: LOGOUT ─────
   if (path === '/auth/logout' && method === 'POST') {
     const token = getBearer(request);
     if (token) await env.DB.prepare(`DELETE FROM sessions WHERE token = ?`).bind(token).run();
     return json({ ok: true }, 200, { 'Set-Cookie': 'rp_session=; Path=/; HttpOnly; Max-Age=0' });
   }
 
-  // ───── PUBLIC MAGIC LINK: FETCH ─────
+  // ── PUBLIC MAGIC LINK (SUBMISSION GOES TO APPROVAL QUEUE!) ──
   if (path.startsWith('/magic/') && method === 'GET') {
     const token = segments[1];
     const link = await env.DB.prepare(
       `SELECT m.token, m.expires_at, m.used_at, i.id AS item_id, i.title, i.category, i.entity_name, i.expiry_date, c.name AS company_name
-       FROM magic_links m
-       JOIN items i ON i.id = m.item_id
-       JOIN companies c ON c.id = m.company_id
+       FROM magic_links m JOIN items i ON i.id = m.item_id JOIN companies c ON c.id = m.company_id
        WHERE m.token = ? AND m.expires_at > datetime('now')`
     ).bind(token).first();
     if (!link) return err('Upload link is invalid or expired.', 404);
     return json({ ok: true, link });
   }
 
-  // ───── PUBLIC MAGIC LINK: SUBMIT RENEWAL ─────
   if (path.startsWith('/magic/') && method === 'POST') {
     const token = segments[1];
     const link = await env.DB.prepare(
-      `SELECT m.token, m.item_id, m.company_id, i.title
+      `SELECT m.token, m.item_id, m.company_id, m.used_at, i.title
        FROM magic_links m JOIN items i ON i.id = m.item_id
        WHERE m.token = ? AND m.expires_at > datetime('now')`
     ).bind(token).first();
     if (!link) return err('Upload link is invalid or expired.', 404);
+    if (link.used_at) return err('This upload link was already used.', 409);
 
-    const body = await request.json();
-    const newExpiry = String(body.expiry_date || '').trim();
-    const uploaderName = String(body.uploader_name || 'Vendor / Staff').trim();
-    const fileName = String(body.file_name || '').trim() || null;
-    const notes = String(body.notes || '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(newExpiry)) return err('Valid expiry date (YYYY-MM-DD) required.', 400);
+    const b = await request.json();
+    const newExpiry = String(b.expiry_date || '').trim();
+    const submittedBy = String(b.uploader_name || 'Vendor / Staff').trim();
+    const fileName = b.file_name ? String(b.file_name).trim() : null;
+    const notes = String(b.notes || '').trim();
+    if (!isValidDate(newExpiry)) return err('Valid expiry date (YYYY-MM-DD) required.', 400);
 
     await env.DB.prepare(
-      `UPDATE items SET expiry_date = ?, file_name = COALESCE(?, file_name), notes = COALESCE(NULLIF(?, ''), notes), last_reminder_stage = NULL, updated_at = datetime('now')
-       WHERE id = ? AND company_id = ?`
-    ).bind(newExpiry, fileName, notes, link.item_id, link.company_id).run();
+      `INSERT INTO approvals (company_id, item_id, submitted_by, new_expiry_date, file_name, notes, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending')`
+    ).bind(link.company_id, link.item_id, submittedBy, newExpiry, fileName, notes).run();
 
     await env.DB.prepare(`UPDATE magic_links SET used_at = datetime('now') WHERE token = ?`).bind(token).run();
-    await logAudit(env, link.company_id, link.item_id, uploaderName, 'MAGIC_RENEWED', `Updated expiry to ${newExpiry}${fileName ? ` (${fileName})` : ''}`);
-    await createNotification(env, link.company_id, link.item_id, 'uploaded', `Renewed: ${link.title}`, `${uploaderName} submitted new expiry date: ${newExpiry}`);
-
-    return json({ ok: true, message: 'Document renewal submitted.' });
+    await logAudit(env, link.company_id, link.item_id, submittedBy, 'APPROVAL_SUBMITTED', `Renewal submitted for review -> ${newExpiry}`);
+    await notify(env, link.company_id, link.item_id, 'uploaded', `Review Needed: ${link.title}`, `${submittedBy} submitted new expiry ${newExpiry}. Approve in queue.`);
+    return json({ ok: true, message: 'Submitted for manager approval.' });
   }
 
-  // ───── MANUAL CRON TEST ENDPOINT ─────
   if (path === '/cron/reminders' && (method === 'POST' || method === 'GET')) {
     const secret = request.headers.get('X-Cron-Secret') || new URL(request.url).searchParams.get('secret') || '';
-    if (env.CRON_SECRET && secret !== env.CRON_SECRET) return err('Unauthorized cron request.', 401);
+    if (env.CRON_SECRET && secret !== env.CRON_SECRET) return err('Unauthorized.', 401);
     return json(await runDailyReminders(env));
   }
 
-  // ───── AUTHENTICATED ROUTES ─────
+  // ── AUTHENTICATED ROUTES ──
   const auth = await requireAuth(request, env);
   if (!auth) return err('Please sign in.', 401);
 
-  if (path === '/auth/me' && method === 'GET') {
-    return json({ ok: true, user: auth });
+  if (path === '/auth/me' && method === 'GET') return json({ ok: true, user: auth });
+
+  // Bootstrap all workspace data in 1 fast call
+  if (path === '/bootstrap' && method === 'GET') {
+    const [it, cat, br, emp, app, nt, au] = await Promise.all([
+      env.DB.prepare(`SELECT * FROM items WHERE company_id = ? ORDER BY expiry_date ASC`).bind(auth.company_id).all(),
+      env.DB.prepare(`SELECT * FROM categories WHERE company_id = ? ORDER BY name ASC`).bind(auth.company_id).all(),
+      env.DB.prepare(`SELECT * FROM branches WHERE company_id = ? ORDER BY name ASC`).bind(auth.company_id).all(),
+      env.DB.prepare(`SELECT * FROM employees WHERE company_id = ? ORDER BY name ASC`).bind(auth.company_id).all(),
+      env.DB.prepare(
+        `SELECT a.*, i.title AS item_title, i.expiry_date AS current_expiry, i.category
+         FROM approvals a JOIN items i ON i.id = a.item_id
+         WHERE a.company_id = ? ORDER BY CASE WHEN a.status = 'pending' THEN 0 ELSE 1 END, a.created_at DESC LIMIT 60`
+      ).bind(auth.company_id).all(),
+      env.DB.prepare(`SELECT * FROM notifications WHERE company_id = ? ORDER BY created_at DESC LIMIT 40`).bind(auth.company_id).all(),
+      env.DB.prepare(`SELECT * FROM audit_logs WHERE company_id = ? ORDER BY created_at DESC LIMIT 80`).bind(auth.company_id).all(),
+    ]);
+    return json({
+      ok: true,
+      user: auth,
+      items: it.results || [],
+      categories: cat.results || [],
+      branches: br.results || [],
+      employees: emp.results || [],
+      approvals: app.results || [],
+      notifications: nt.results || [],
+      auditLogs: au.results || [],
+    });
   }
 
-  if (path === '/settings' && method === 'PUT') {
-    const body = await request.json();
-    const companyName = String(body.company_name || auth.company_name).trim();
-    const alertEmail = String(body.alert_email || auth.alert_email || '').trim();
-    const reminderDays = String(body.reminder_days || auth.reminder_days).trim();
-    const escalationDays = parseInt(body.escalation_days ?? auth.escalation_days, 10) || 7;
+  // Calendar .ics export (free Google/Outlook/Apple sync)
+  if (path === '/calendar.ics' && method === 'GET') {
+    const rows = await env.DB.prepare(`SELECT title, category, entity_name, expiry_date FROM items WHERE company_id = ?`).bind(auth.company_id).all();
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//RenewPing//Compliance Tracker//EN',
+      `X-WR-CALNAME:${escapeIcs(auth.company_name)} Renewals`,
+    ];
+    for (const r of rows.results || []) {
+      const dt = String(r.expiry_date || '').replace(/-/g, '');
+      if (dt.length !== 8) continue;
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:${dt}-${Math.random().toString(36).slice(2)}@renewping`,
+        `DTSTART;VALUE=DATE:${dt}`,
+        `DTEND;VALUE=DATE:${dt}`,
+        `SUMMARY:${escapeIcs(`${r.title} (${r.category})`)}`,
+        `DESCRIPTION:${escapeIcs(`Entity: ${r.entity_name || 'N/A'} — Tracked in RenewPing`)}`,
+        'END:VEVENT'
+      );
+    }
+    lines.push('END:VCALENDAR');
+    return new Response(lines.join('\r\n'), {
+      headers: {
+        'Content-Type': 'text/calendar; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="renewping-calendar.ics"',
+      },
+    });
+  }
 
+  // Settings
+  if (path === '/settings' && method === 'PUT') {
+    const b = await request.json();
     await env.DB.prepare(
       `UPDATE companies SET name = ?, alert_email = ?, reminder_days = ?, escalation_days = ? WHERE id = ?`
-    ).bind(companyName, alertEmail, reminderDays, escalationDays, auth.company_id).run();
-    await logAudit(env, auth.company_id, null, auth.name, 'SETTINGS_UPDATED', `Alert email: ${alertEmail}`);
+    ).bind(
+      String(b.company_name || auth.company_name).trim(),
+      String(b.alert_email || '').trim(),
+      String(b.reminder_days || '60,30,7,1').trim(),
+      parseInt(b.escalation_days ?? 7, 10) || 7,
+      auth.company_id
+    ).run();
+    await logAudit(env, auth.company_id, null, auth.name, 'SETTINGS_UPDATED', `Alerts -> ${b.alert_email || 'default'}`);
     return json({ ok: true });
   }
 
-  if (path === '/items' && method === 'GET') {
-    const rows = await env.DB.prepare(
-      `SELECT * FROM items WHERE company_id = ? ORDER BY expiry_date ASC`
-    ).bind(auth.company_id).all();
-    return json({ ok: true, items: rows.results || [] });
+  // Categories CRUD
+  if (path === '/categories' && method === 'POST') {
+    const b = await request.json();
+    const name = String(b.name || '').trim();
+    const color = /^#[0-9a-fA-F]{6}$/.test(b.color || '') ? b.color : '#059669';
+    if (!name) return err('Category name required.', 400);
+    const res = await env.DB.prepare(`INSERT INTO categories (company_id, name, color) VALUES (?, ?, ?)`).bind(auth.company_id, name, color).run();
+    await logAudit(env, auth.company_id, null, auth.name, 'CATEGORY_CREATED', name);
+    return json({ ok: true, id: res.meta.last_row_id, name, color }, 201);
+  }
+  if (segments[0] === 'categories' && segments[1] && method === 'DELETE') {
+    await env.DB.prepare(`DELETE FROM categories WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    return json({ ok: true });
   }
 
-  if (path === '/items' && method === 'POST') {
-    const countRow = await env.DB.prepare(
-      `SELECT COUNT(*) AS cnt FROM items WHERE company_id = ?`
-    ).bind(auth.company_id).first();
-    if ((countRow?.cnt || 0) >= auth.item_limit) {
-      return err(`Plan limit reached (${auth.item_limit} items). Upgrade to Pro for 500 items.`, 402);
-    }
+  // Branches CRUD
+  if (path === '/branches' && method === 'POST') {
+    const b = await request.json();
+    const name = String(b.name || '').trim();
+    const location = String(b.location || '').trim();
+    if (!name) return err('Branch name required.', 400);
+    const res = await env.DB.prepare(`INSERT INTO branches (company_id, name, location) VALUES (?, ?, ?)`).bind(auth.company_id, name, location).run();
+    await logAudit(env, auth.company_id, null, auth.name, 'BRANCH_CREATED', name);
+    return json({ ok: true, id: res.meta.last_row_id, name, location }, 201);
+  }
+  if (segments[0] === 'branches' && segments[1] && method === 'DELETE') {
+    await env.DB.prepare(`DELETE FROM branches WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    return json({ ok: true });
+  }
 
-    const body = await request.json();
-    const title = String(body.title || '').trim();
-    const expiryDate = String(body.expiry_date || '').trim();
-    if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) {
-      return err('Title and valid expiry date (YYYY-MM-DD) are required.', 400);
+  // Employees / Vendors CRUD (with plan limit enforcement)
+  if (path === '/employees' && method === 'POST') {
+    const cntRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM employees WHERE company_id = ?`).bind(auth.company_id).first();
+    if ((cntRow?.cnt || 0) >= auth.employee_limit) {
+      return err(`Plan limit: ${auth.employee_limit} employee(s) on ${auth.plan.toUpperCase()} plan. Upgrade for 15 or unlimited.`, 402);
     }
+    const b = await request.json();
+    const name = String(b.name || '').trim();
+    if (!name) return err('Name required.', 400);
+    const res = await env.DB.prepare(
+      `INSERT INTO employees (company_id, name, role_title, email, phone, branch_name, type) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      auth.company_id, name, String(b.role_title || '').trim(), String(b.email || '').trim(),
+      String(b.phone || '').trim(), String(b.branch_name || '').trim(), String(b.type || 'Employee')
+    ).run();
+    await logAudit(env, auth.company_id, null, auth.name, 'EMPLOYEE_ADDED', `${name} (${b.type || 'Employee'})`);
+    return json({ ok: true, id: res.meta.last_row_id }, 201);
+  }
+  if (segments[0] === 'employees' && segments[1] && method === 'DELETE') {
+    await env.DB.prepare(`DELETE FROM employees WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    return json({ ok: true });
+  }
+
+  // Items Bulk CSV Import
+  if (path === '/items/bulk' && method === 'POST') {
+    const b = await request.json();
+    const rows = Array.isArray(b.rows) ? b.rows : [];
+    const cntRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM items WHERE company_id = ?`).bind(auth.company_id).first();
+    let currentCount = cntRow?.cnt || 0;
+    let imported = 0;
+    let skipped = 0;
+
+    for (const r of rows.slice(0, 200)) {
+      if (currentCount >= auth.item_limit) { skipped++; continue; }
+      const title = String(r.title || '').trim();
+      const expiry = String(r.expiry_date || '').trim();
+      if (!title || !isValidDate(expiry)) { skipped++; continue; }
+      await env.DB.prepare(
+        `INSERT INTO items (company_id, title, category, branch_name, entity_name, owner_email, expiry_date, renewal_cost, deadline_type, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        auth.company_id, title, String(r.category || 'License'), String(r.branch_name || ''),
+        String(r.entity_name || ''), String(r.owner_email || ''), expiry,
+        Number(r.renewal_cost || 0), r.deadline_type === 'soft' ? 'soft' : 'hard', String(r.notes || '')
+      ).run();
+      imported++;
+      currentCount++;
+    }
+    await logAudit(env, auth.company_id, null, auth.name, 'BULK_IMPORT', `Imported ${imported}, skipped ${skipped}`);
+    return json({ ok: true, imported, skipped });
+  }
+
+  // Items Create
+  if (path === '/items' && method === 'POST') {
+    const cntRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM items WHERE company_id = ?`).bind(auth.company_id).first();
+    if ((cntRow?.cnt || 0) >= auth.item_limit) return err(`Item limit reached (${auth.item_limit}). Upgrade plan.`, 402);
+
+    const b = await request.json();
+    const title = String(b.title || '').trim();
+    const expiry = String(b.expiry_date || '').trim();
+    if (!title || !isValidDate(expiry)) return err('Title and valid expiry date required.', 400);
 
     const res = await env.DB.prepare(
-      `INSERT INTO items (company_id, title, category, entity_name, owner_email, expiry_date, renewal_cost, reminder_days, file_name, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO items (company_id, title, category, branch_name, entity_name, employee_id, owner_email, notice_date, expiry_date, grace_date, deadline_type, renewal_cost, reminder_days, checklist_json, file_name, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
-      auth.company_id,
-      title,
-      String(body.category || 'License'),
-      String(body.entity_name || ''),
-      String(body.owner_email || ''),
-      expiryDate,
-      Number(body.renewal_cost || 0),
-      String(body.reminder_days || auth.reminder_days || '60,30,7,1'),
-      body.file_name ? String(body.file_name) : null,
-      String(body.notes || '')
+      auth.company_id, title, String(b.category || 'License'), String(b.branch_name || ''),
+      String(b.entity_name || ''), b.employee_id ? parseInt(b.employee_id, 10) : null,
+      String(b.owner_email || ''), isValidDate(b.notice_date) ? b.notice_date : null, expiry,
+      isValidDate(b.grace_date) ? b.grace_date : null, b.deadline_type === 'soft' ? 'soft' : 'hard',
+      Number(b.renewal_cost || 0), String(b.reminder_days || auth.reminder_days || '60,30,7,1'),
+      JSON.stringify(Array.isArray(b.checklist) ? b.checklist : []),
+      b.file_name ? String(b.file_name) : null, String(b.notes || '')
     ).run();
 
     const itemId = res.meta.last_row_id;
-    await logAudit(env, auth.company_id, itemId, auth.name, 'ITEM_CREATED', `${title} (expires ${expiryDate})`);
-    const item = await env.DB.prepare(`SELECT * FROM items WHERE id = ? AND company_id = ?`).bind(itemId, auth.company_id).first();
-    return json({ ok: true, item }, 201);
+    await logAudit(env, auth.company_id, itemId, auth.name, 'ITEM_CREATED', `${title} (due ${expiry})`);
+    return json({ ok: true, id: itemId }, 201);
   }
 
+  // Items Sub-routes
   if (segments[0] === 'items' && segments[1]) {
     const itemId = parseInt(segments[1], 10);
-    if (Number.isNaN(itemId)) return err('Invalid item ID.', 400);
+    if (Number.isNaN(itemId)) return err('Invalid ID.', 400);
+
+    if (segments[2] === 'history' && method === 'GET') {
+      const rows = await env.DB.prepare(
+        `SELECT * FROM item_history WHERE item_id = ? AND company_id = ? ORDER BY created_at DESC`
+      ).bind(itemId, auth.company_id).all();
+      return json({ ok: true, history: rows.results || [] });
+    }
+
+    if (segments[2] === 'renew' && method === 'POST') {
+      const existing = await env.DB.prepare(`SELECT * FROM items WHERE id = ? AND company_id = ?`).bind(itemId, auth.company_id).first();
+      if (!existing) return err('Item not found.', 404);
+      const b = await request.json();
+      const newExpiry = String(b.new_expiry_date || '').trim();
+      if (!isValidDate(newExpiry)) return err('Valid new expiry date required.', 400);
+
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO item_history (company_id, item_id, old_expiry_date, new_expiry_date, renewal_cost, file_name, changed_by, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(auth.company_id, itemId, existing.expiry_date, newExpiry, Number(b.renewal_cost ?? existing.renewal_cost ?? 0), b.file_name || existing.file_name || null, auth.name, String(b.notes || 'Marked as renewed')),
+        env.DB.prepare(
+          `UPDATE items SET expiry_date = ?, renewal_cost = ?, file_name = COALESCE(?, file_name), last_reminder_stage = NULL, updated_at = datetime('now')
+           WHERE id = ? AND company_id = ?`
+        ).bind(newExpiry, Number(b.renewal_cost ?? existing.renewal_cost ?? 0), b.file_name || null, itemId, auth.company_id),
+      ]);
+      await logAudit(env, auth.company_id, itemId, auth.name, 'ITEM_RENEWED', `${existing.title}: ${existing.expiry_date} -> ${newExpiry}`);
+      return json({ ok: true });
+    }
+
+    if (segments[2] === 'checklist' && method === 'PUT') {
+      const b = await request.json();
+      const list = Array.isArray(b.checklist) ? b.checklist : [];
+      await env.DB.prepare(`UPDATE items SET checklist_json = ?, updated_at = datetime('now') WHERE id = ? AND company_id = ?`)
+        .bind(JSON.stringify(list), itemId, auth.company_id).run();
+      return json({ ok: true });
+    }
 
     if (segments[2] === 'magic-link' && method === 'POST') {
       const exists = await env.DB.prepare(`SELECT id, title FROM items WHERE id = ? AND company_id = ?`).bind(itemId, auth.company_id).first();
       if (!exists) return err('Item not found.', 404);
       const token = randomToken(16);
       const expiresAt = new Date(Date.now() + 14 * 86400000).toISOString();
-      await env.DB.prepare(
-        `INSERT INTO magic_links (token, item_id, company_id, expires_at) VALUES (?, ?, ?, ?)`
-      ).bind(token, itemId, auth.company_id, expiresAt).run();
-      await logAudit(env, auth.company_id, itemId, auth.name, 'MAGIC_LINK_CREATED', `14-day link generated for ${exists.title}`);
+      await env.DB.prepare(`INSERT INTO magic_links (token, item_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, itemId, auth.company_id, expiresAt).run();
+      await logAudit(env, auth.company_id, itemId, auth.name, 'MAGIC_LINK_CREATED', `14d link for ${exists.title}`);
       return json({ ok: true, token, expires_at: expiresAt });
     }
 
     if (method === 'PUT') {
-      const body = await request.json();
+      const b = await request.json();
       await env.DB.prepare(
-        `UPDATE items SET title = ?, category = ?, entity_name = ?, owner_email = ?, expiry_date = ?, renewal_cost = ?, reminder_days = ?, file_name = ?, notes = ?, last_reminder_stage = NULL, updated_at = datetime('now')
+        `UPDATE items SET title = ?, category = ?, branch_name = ?, entity_name = ?, employee_id = ?, owner_email = ?, notice_date = ?, expiry_date = ?, grace_date = ?, deadline_type = ?, renewal_cost = ?, reminder_days = ?, file_name = COALESCE(?, file_name), notes = ?, last_reminder_stage = NULL, updated_at = datetime('now')
          WHERE id = ? AND company_id = ?`
       ).bind(
-        String(body.title || '').trim(),
-        String(body.category || 'License'),
-        String(body.entity_name || ''),
-        String(body.owner_email || ''),
-        String(body.expiry_date || ''),
-        Number(body.renewal_cost || 0),
-        String(body.reminder_days || auth.reminder_days || '60,30,7,1'),
-        body.file_name ? String(body.file_name) : null,
-        String(body.notes || ''),
-        itemId,
-        auth.company_id
+        String(b.title || '').trim(), String(b.category || 'License'), String(b.branch_name || ''),
+        String(b.entity_name || ''), b.employee_id ? parseInt(b.employee_id, 10) : null,
+        String(b.owner_email || ''), isValidDate(b.notice_date) ? b.notice_date : null,
+        String(b.expiry_date || ''), isValidDate(b.grace_date) ? b.grace_date : null,
+        b.deadline_type === 'soft' ? 'soft' : 'hard', Number(b.renewal_cost || 0),
+        String(b.reminder_days || auth.reminder_days || '60,30,7,1'),
+        b.file_name ? String(b.file_name) : null, String(b.notes || ''), itemId, auth.company_id
       ).run();
-      await logAudit(env, auth.company_id, itemId, auth.name, 'ITEM_UPDATED', `${body.title} -> ${body.expiry_date}`);
-      const item = await env.DB.prepare(`SELECT * FROM items WHERE id = ? AND company_id = ?`).bind(itemId, auth.company_id).first();
-      return json({ ok: true, item });
+      await logAudit(env, auth.company_id, itemId, auth.name, 'ITEM_UPDATED', `${b.title} -> ${b.expiry_date}`);
+      return json({ ok: true });
     }
 
     if (method === 'DELETE') {
@@ -431,23 +552,43 @@ async function handleApi(request, env, path, segments) {
     }
   }
 
-  if (path === '/notifications' && method === 'GET') {
-    const rows = await env.DB.prepare(
-      `SELECT * FROM notifications WHERE company_id = ? ORDER BY created_at DESC LIMIT 40`
-    ).bind(auth.company_id).all();
-    return json({ ok: true, notifications: rows.results || [] });
+  // Approvals Queue
+  if (segments[0] === 'approvals' && segments[1] && method === 'POST') {
+    const id = parseInt(segments[1], 10);
+    const b = await request.json();
+    const action = b.action === 'approve' ? 'approve' : 'reject';
+    const app = await env.DB.prepare(`SELECT * FROM approvals WHERE id = ? AND company_id = ? AND status = 'pending'`).bind(id, auth.company_id).first();
+    if (!app) return err('Pending approval not found.', 404);
+
+    if (action === 'approve') {
+      const item = await env.DB.prepare(`SELECT * FROM items WHERE id = ? AND company_id = ?`).bind(app.item_id, auth.company_id).first();
+      if (!item) return err('Linked item missing.', 404);
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO item_history (company_id, item_id, old_expiry_date, new_expiry_date, renewal_cost, file_name, changed_by, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(auth.company_id, item.id, item.expiry_date, app.new_expiry_date, item.renewal_cost || 0, app.file_name || null, `${app.submitted_by} (approved by ${auth.name})`, app.notes || ''),
+        env.DB.prepare(
+          `UPDATE items SET expiry_date = ?, file_name = COALESCE(?, file_name), last_reminder_stage = NULL, updated_at = datetime('now') WHERE id = ? AND company_id = ?`
+        ).bind(app.new_expiry_date, app.file_name || null, item.id, auth.company_id),
+        env.DB.prepare(
+          `UPDATE approvals SET status = 'approved', reviewed_by = ?, review_note = ?, reviewed_at = datetime('now') WHERE id = ?`
+        ).bind(auth.name, String(b.review_note || 'Approved'), id),
+      ]);
+      await logAudit(env, auth.company_id, item.id, auth.name, 'APPROVAL_APPROVED', `${item.title} updated to ${app.new_expiry_date}`);
+      return json({ ok: true, status: 'approved' });
+    } else {
+      await env.DB.prepare(
+        `UPDATE approvals SET status = 'rejected', reviewed_by = ?, review_note = ?, reviewed_at = datetime('now') WHERE id = ?`
+      ).bind(auth.name, String(b.review_note || 'Rejected'), id).run();
+      await logAudit(env, auth.company_id, app.item_id, auth.name, 'APPROVAL_REJECTED', String(b.review_note || 'Rejected'));
+      return json({ ok: true, status: 'rejected' });
+    }
   }
 
   if (path === '/notifications/read-all' && method === 'POST') {
     await env.DB.prepare(`UPDATE notifications SET is_read = 1 WHERE company_id = ?`).bind(auth.company_id).run();
     return json({ ok: true });
-  }
-
-  if (path === '/audit' && method === 'GET') {
-    const rows = await env.DB.prepare(
-      `SELECT * FROM audit_logs WHERE company_id = ? ORDER BY created_at DESC LIMIT 80`
-    ).bind(auth.company_id).all();
-    return json({ ok: true, logs: rows.results || [] });
   }
 
   return err(`Route not found: ${method} ${path}`, 404);
@@ -457,7 +598,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) {
-      const sub = url.pathname.slice(4); // '/health', '/items', etc.
+      const sub = url.pathname.slice(4);
       const segments = sub.split('/').filter(Boolean);
       try {
         return await handleApi(request, env, sub, segments);
@@ -465,11 +606,9 @@ export default {
         return err(`Server error: ${e.message}`, 500);
       }
     }
-    // Serve static frontend files from ./public
     return env.ASSETS.fetch(request);
   },
 
-  // Built-in daily cron trigger (08:00 UTC = 1:00 PM PKT) — zero extra worker needed!
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(runDailyReminders(env));
   },

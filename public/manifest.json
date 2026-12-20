@@ -1,21 +1,16 @@
 {
-  "name": "RenewPing — Expiry & Document Tracker",
+  "name": "RenewPing — Compliance & Expiry Hub",
   "short_name": "RenewPing",
-  "description": "Track licenses, insurance, permits, domains & contracts with free OCR date detection and automated alerts.",
+  "description": "Organization document compliance, renewals, approvals, budget forecasting, and free OCR expiry detection.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b0d12",
+  "background_color": "#0f172a",
   "theme_color": "#0f172a",
   "orientation": "any",
   "icons": [
     {
       "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='42' fill='%230f172a'/%3E%3Ccircle cx='96' cy='96' r='48' fill='none' stroke='%2310b981' stroke-width='14'/%3E%3Cpath d='M96 68v32l20 14' fill='none' stroke='%23f8fafc' stroke-width='14' stroke-linecap='round'/%3E%3C/svg%3E",
       "sizes": "192x192",
-      "type": "image/svg+xml"
-    },
-    {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%230f172a'/%3E%3Ccircle cx='256' cy='256' r='132' fill='none' stroke='%2310b981' stroke-width='36'/%3E%3Cpath d='M256 178v88l54 38' fill='none' stroke='%23f8fafc' stroke-width='36' stroke-linecap='round'/%3E%3C/svg%3E",
-      "sizes": "512x512",
       "type": "image/svg+xml"
     }
   ]

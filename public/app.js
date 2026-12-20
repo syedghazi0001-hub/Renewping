@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.4.0';
+  const APP_VERSION = '6.4.1';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -1867,6 +1867,25 @@
 
     let pendingOtpChallenge = '';
 
+  function startOtpCooldown(btn, seconds = 15) {
+    if (!btn) return;
+    const orig = btn.dataset.origLabel || btn.textContent;
+    btn.dataset.origLabel = orig;
+    let left = seconds;
+    btn.disabled = true;
+    btn.textContent = `Wait ${left}s...`;
+    const iv = setInterval(() => {
+      left--;
+      if (left <= 0) {
+        clearInterval(iv);
+        btn.disabled = false;
+        btn.textContent = orig;
+      } else {
+        btn.textContent = `Wait ${left}s...`;
+      }
+    }, 1000);
+  }
+
     function showOtpStep(email, challenge) {
       pendingOtpChallenge = challenge;
       $('login-form').classList.add('hidden');
@@ -1925,6 +1944,7 @@
             toast('Signed into your Portal');
           } else if (res.otp_required) {
             showOtpStep(res.email, res.challenge);
+            startOtpCooldown(btn, 15);
             toast('6-digit OTP sent to your email!');
           } else {
             STATE.token = '';
@@ -1954,6 +1974,7 @@
           });
           if (res.otp_required) {
             showOtpStep(res.email, res.challenge);
+            startOtpCooldown(btn, 15);
             toast('Check your email for the 6-digit OTP!');
           } else {
             STATE.mode = 'cloudflare-d1';
@@ -1997,6 +2018,7 @@
           if ($('reset-email-label')) $('reset-email-label').textContent = res.email;
           $('forgot-form').classList.add('hidden');
           $('reset-form')?.classList.remove('hidden');
+          startOtpCooldown(btn, 15);
           toast('Reset OTP sent to your email!');
         } catch (err) { toast(err.message); }
       });

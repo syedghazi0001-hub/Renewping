@@ -313,6 +313,20 @@ async function sendEmail(env, to, subject, html) {
   return { ok: false, error: 'No email API key configured.' };
 }
 
+
+const OTP_COOLDOWNS = new Map();
+function checkOtpCooldown(email) {
+  const key = String(email || '').toLowerCase();
+  const now = Date.now();
+  const until = OTP_COOLDOWNS.get(key) || 0;
+  if (now < until) return Math.ceil((until - now) / 1000);
+  return 0;
+}
+function markOtpSent(email) {
+  const key = String(email || '').toLowerCase();
+  OTP_COOLDOWNS.set(key, Date.now() + 15000);
+}
+
 function makeOtpCode() {
   const buf = new Uint32Array(1);
   crypto.getRandomValues(buf);
@@ -349,6 +363,9 @@ async function isTrustedDevice(request, env, userId) {
 }
 
 async function sendOtpEmail(env, toEmail, code, purpose) {
+  const waitSec = checkOtpCooldown(toEmail);
+  if (waitSec > 0) return { ok: false, error: `Please wait ${waitSec}s before requesting another code.` };
+  markOtpSent(toEmail);
   const label = purpose === 'signup' ? 'verify your new workspace' : purpose === 'reset' ? 'reset your RenewPing password' : 'verify this new device';
   const html = `
     <div style="font-family:Inter,Arial,sans-serif;max-width:440px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
@@ -424,7 +441,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.4.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.4.1' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.3.0';
+  const APP_VERSION = '6.3.1';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'

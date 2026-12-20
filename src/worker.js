@@ -276,7 +276,7 @@ async function maybeInstantNotify(env, companyId, itemId, title, category, entit
 
 async function sendEmail(env, to, subject, html) {
   if (!to) return { ok: false, error: 'Missing recipient email.' };
-  const fromAddr = env.FROM_EMAIL || env.EMAIL_FROM || 'RenewPing <onboarding@resend.dev>';
+  const fromAddr = env.FROM_EMAIL || env.EMAIL_FROM || 'RenewPing <syed.m.ghazi.j@gmail.com>';
   // Option A: Brevo (300 emails/day free, no card required)
   if (env.BREVO_API_KEY) {
     try {
@@ -424,7 +424,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.3.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.3.1' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 

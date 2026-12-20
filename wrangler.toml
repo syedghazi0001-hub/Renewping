@@ -14,3 +14,6 @@ database_id = "5323483a-54e7-4872-9ca1-6bf740a396e4"
 
 [triggers]
 crons = ["0 4,12,20 * * *"]
+
+[vars]
+FROM_EMAIL = "RenewPing <syed.m.ghazi.j@gmail.com>"

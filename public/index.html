@@ -95,6 +95,9 @@
         <div class="field"><label>Email / Name / Portal ID</label><input type="text" id="login-email" required placeholder="you@company.com or ali-raza-transport" /></div>
         <div class="field"><label>Password</label><input type="password" id="login-password" required placeholder="••••••••" /></div>
         <button type="submit" class="btn btn-primary" style="width:100%;">Sign In</button>
+        <div style="text-align:right;margin-top:8px;">
+          <button type="button" id="forgot-open-btn" style="background:none;border:none;color:var(--accent);font-size:12px;font-weight:600;cursor:pointer;padding:0;">Forgot password?</button>
+        </div>
       </form>
       <form id="signup-form" class="hidden">
         <div class="field"><label>Organization Name</label><input type="text" id="signup-company" required placeholder="e.g. Syed Ghazi Logistics" /></div>
@@ -102,6 +105,18 @@
         <div class="field"><label>Work Email</label><input type="email" id="signup-email" required placeholder="you@company.com" /></div>
         <div class="field"><label>Password (min 6 chars)</label><input type="password" id="signup-password" required minlength="6" placeholder="••••••••" /></div>
         <button type="submit" class="btn btn-accent" style="width:100%;">Create Free Workspace</button>
+      </form>
+      <form id="forgot-form" class="hidden">
+        <div class="field"><label>Registered Email</label><input type="email" id="forgot-email" required placeholder="you@gmail.com" /></div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Send Reset OTP</button>
+        <button type="button" id="forgot-back-btn" class="btn btn-secondary" style="width:100%;margin-top:8px;">← Back</button>
+      </form>
+      <form id="reset-form" class="hidden">
+        <p style="font-size:13px;color:var(--muted);margin-bottom:10px;">Enter the 6-digit code sent to <strong id="reset-email-label">your email</strong>.</p>
+        <div class="field"><label>6-Digit OTP</label><input type="text" id="reset-code" required maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="123456" style="text-align:center;font-size:18px;letter-spacing:6px;font-weight:700;" /></div>
+        <div class="field"><label>New Password (min 6 chars)</label><input type="password" id="reset-new-pw" required minlength="6" placeholder="••••••••" /></div>
+        <button type="submit" class="btn btn-accent" style="width:100%;">Reset Password &amp; Sign In</button>
+        <button type="button" id="reset-back-btn" class="btn btn-secondary" style="width:100%;margin-top:8px;">← Back</button>
       </form>
       <form id="otp-form" class="hidden">
         <p style="font-size:13px;color:var(--muted);margin-bottom:10px;">6-digit code sent to <strong id="otp-email-label">your email</strong>.</p>
@@ -179,6 +194,10 @@
         <button class="sb-item" data-view="audit">
           <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           <span class="sb-label">Audit Log</span>
+        </button>
+        <button class="sb-item" data-view="coming-soon">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+          <span class="sb-label">Coming Soon</span>
         </button>
         <button class="sb-item" data-view="settings">
           <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
@@ -522,6 +541,14 @@
           <div><h1 class="page-title">Audit Trail</h1></div>
         </div>
         <section class="panel" id="audit-list"></section>
+      </main>
+
+      <!-- COMING SOON VIEW -->
+      <main class="content hidden" id="view-coming-soon">
+        <div class="page-head">
+          <div><h1 class="page-title">Coming Soon</h1></div>
+        </div>
+        <section class="panel" id="coming-soon-list"></section>
       </main>
 
       <!-- SETTINGS VIEW -->

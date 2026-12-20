@@ -327,8 +327,29 @@ async function signOtpPayload(env, dataStr) {
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+
+function getCookie(request, name) {
+  const cookie = request.headers.get('Cookie') || '';
+  const m = cookie.match(new RegExp(`(?:^|;\s*)${name}=([^;]+)`));
+  return m ? m[1] : null;
+}
+
+async function makeTrustedDeviceCookie(env, userId) {
+  const sig = (await signOtpPayload(env, `trusted_dev:${userId}`)).slice(0, 32);
+  return `rp_trusted_dev=${userId}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=31536000`;
+}
+
+async function isTrustedDevice(request, env, userId) {
+  const val = getCookie(request, 'rp_trusted_dev');
+  if (!val || !val.includes('.')) return false;
+  const [uid, sig] = val.split('.');
+  if (Number(uid) !== Number(userId) || !sig) return false;
+  const expected = (await signOtpPayload(env, `trusted_dev:${userId}`)).slice(0, 32);
+  return safeEqual(sig, expected);
+}
+
 async function sendOtpEmail(env, toEmail, code, purpose) {
-  const label = purpose === 'signup' ? 'verify your new workspace' : 'sign in to RenewPing';
+  const label = purpose === 'signup' ? 'verify your new workspace' : purpose === 'reset' ? 'reset your RenewPing password' : 'verify this new device';
   const html = `
     <div style="font-family:Inter,Arial,sans-serif;max-width:440px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
       <h2 style="margin:0 0 8px;color:#0f172a;font-size:20px;">RenewPing Verification Code</h2>
@@ -403,7 +424,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.2.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.3.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -423,7 +444,7 @@ async function handleApi(request, env, path, segments) {
     if (dup) return err('Account with this email already exists.', 409);
 
     const hasEmailProvider = Boolean(env.BREVO_API_KEY || env.RESEND_API_KEY);
-    const requireOtp = String(env.OTP_ENFORCED || '').toLowerCase() === 'true' && hasEmailProvider;
+    const requireOtp = hasEmailProvider;
 
     const salt = randomToken(16);
     const pwHash = await hashPassword(password, salt);
@@ -478,7 +499,8 @@ async function handleApi(request, env, path, segments) {
       const check = await hashPassword(password, user.password_salt);
       if (safeEqual(check, user.password_hash)) {
         const hasEmailProvider = Boolean(env.BREVO_API_KEY || env.RESEND_API_KEY);
-        const requireOtp = String(env.OTP_ENFORCED || '').toLowerCase() === 'true' && hasEmailProvider;
+        const trusted = await isTrustedDevice(request, env, user.id);
+        const requireOtp = hasEmailProvider && !trusted;
         if (requireOtp) {
           const code = makeOtpCode();
           const exp = Date.now() + 600000;
@@ -568,10 +590,14 @@ async function handleApi(request, env, path, segments) {
       const userId = u.meta.last_row_id;
       await seedCompanyDefaults(env, companyId);
       await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, userId, companyId, expires).run();
-      return json({
+      const devCookie = await makeTrustedDeviceCookie(env, userId);
+      const h = new Headers({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      h.append('Set-Cookie', `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+      h.append('Set-Cookie', devCookie);
+      return new Response(JSON.stringify({
         ok: true, role_mode: 'admin',
         user: { id: userId, company_id: companyId, name: payload.name, email: payload.email, role: 'admin', company_name: payload.companyName, plan: 'free', item_limit: 15, employee_limit: 1, alert_email: payload.email, reminder_days: '30,7,2,1', escalation_days: 7 }
-      }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` });
+      }), { status: 200, headers: h });
     }
 
     if (payload.purpose === 'login') {
@@ -582,10 +608,82 @@ async function handleApi(request, env, path, segments) {
       ).bind(payload.userId, payload.companyId).first();
       if (!user) return err('Account not found.', 404);
       await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, user.id, user.company_id, expires).run();
-      return json({ ok: true, role_mode: 'admin', user }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` });
+      const devCookie = await makeTrustedDeviceCookie(env, user.id);
+      const h = new Headers({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      h.append('Set-Cookie', `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+      h.append('Set-Cookie', devCookie);
+      return new Response(JSON.stringify({ ok: true, role_mode: 'admin', user }), { status: 200, headers: h });
     }
 
     return err('Unknown OTP purpose.', 400);
+  }
+
+
+  if (path === '/auth/forgot-password' && method === 'POST') {
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    if (isLoginBlocked(ip)) return err('Too many attempts. Wait 5 minutes.', 429);
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
+    const email = String(b.email || '').trim().toLowerCase();
+    if (!email) return err('Enter your registered email.', 400);
+    if (!env.BREVO_API_KEY && !env.RESEND_API_KEY) {
+      return err('Email service not configured yet. Add BREVO_API_KEY in Cloudflare Secrets.', 503);
+    }
+    const user = await env.DB.prepare(`SELECT id, company_id, email FROM users WHERE LOWER(email) = ?`).bind(email).first();
+    if (!user) return err('No workspace account found with this email.', 404);
+
+    const code = makeOtpCode();
+    const exp = Date.now() + 600000;
+    const payloadObj = { purpose: 'reset', userId: user.id, companyId: user.company_id, email: user.email, exp };
+    const payloadB64 = btoa(unescape(encodeURIComponent(JSON.stringify(payloadObj))));
+    const sig = await signOtpPayload(env, `${payloadB64}.${code}`);
+    const sent = await sendOtpEmail(env, user.email, code, 'reset');
+    if (!sent.ok) return err(`Could not send OTP: ${sent.error}`, 502);
+    return json({ ok: true, otp_required: true, email: user.email, challenge: `${payloadB64}.${sig}` });
+  }
+
+  if (path === '/auth/reset-password' && method === 'POST') {
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    if (isLoginBlocked(ip)) return err('Too many failed attempts. Wait 5 minutes.', 429);
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
+    const challenge = String(b.challenge || '').trim();
+    const code = String(b.code || '').trim();
+    const newPassword = String(b.new_password || '');
+    if (!challenge.includes('.') || !/^\d{6}$/.test(code) || newPassword.length < 6) {
+      recordLoginFail(ip);
+      return err('Enter 6-digit code and a new password (min 6 chars).', 400);
+    }
+    const dot = challenge.indexOf('.');
+    const payloadB64 = challenge.slice(0, dot);
+    const givenSig = challenge.slice(dot + 1);
+    const expectedSig = await signOtpPayload(env, `${payloadB64}.${code}`);
+    if (!safeEqual(givenSig, expectedSig)) {
+      recordLoginFail(ip);
+      return err('Invalid OTP code.', 401);
+    }
+    let payload = null;
+    try { payload = JSON.parse(decodeURIComponent(escape(atob(payloadB64)))); } catch { return err('Invalid OTP challenge.', 400); }
+    if (!payload || payload.purpose !== 'reset' || Date.now() > Number(payload.exp || 0)) {
+      return err('OTP expired. Request a new code.', 401);
+    }
+    const salt = randomToken(16);
+    const pwHash = await hashPassword(newPassword, salt);
+    await env.DB.prepare(`UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ? AND company_id = ?`).bind(pwHash, salt, payload.userId, payload.companyId).run();
+    // Revoke old sessions & issue fresh session + trusted device cookie
+    await env.DB.prepare(`DELETE FROM sessions WHERE user_id = ?`).bind(payload.userId).run();
+    const user = await env.DB.prepare(
+      `SELECT u.id, u.company_id, u.name, u.email, u.role,
+              c.name AS company_name, c.plan, c.item_limit, c.employee_limit, c.alert_email, c.reminder_days, c.escalation_days
+       FROM users u JOIN companies c ON c.id = u.company_id WHERE u.id = ? AND u.company_id = ?`
+    ).bind(payload.userId, payload.companyId).first();
+    const token = randomToken(24);
+    const expires = new Date(Date.now() + 30 * 86400000).toISOString();
+    await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, user.id, user.company_id, expires).run();
+    const devCookie = await makeTrustedDeviceCookie(env, user.id);
+    const h = new Headers({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    h.append('Set-Cookie', `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`);
+    h.append('Set-Cookie', devCookie);
+    clearLoginFails(ip);
+    return new Response(JSON.stringify({ ok: true, role_mode: 'admin', user }), { status: 200, headers: h });
   }
 
   if (path === '/auth/logout' && method === 'POST') {

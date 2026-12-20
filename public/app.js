@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.2.0';
+  const APP_VERSION = '6.3.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -1968,6 +1968,58 @@
       });
     });
 
+
+    let pendingResetChallenge = '';
+    $('forgot-open-btn')?.addEventListener('click', () => {
+      $('login-form').classList.add('hidden');
+      $('signup-form').classList.add('hidden');
+      $('otp-form')?.classList.add('hidden');
+      $('forgot-form')?.classList.remove('hidden');
+      setTimeout(() => $('forgot-email')?.focus(), 50);
+    });
+    $('forgot-back-btn')?.addEventListener('click', () => {
+      $('forgot-form')?.classList.add('hidden');
+      $('login-form').classList.remove('hidden');
+    });
+    $('reset-back-btn')?.addEventListener('click', () => {
+      pendingResetChallenge = '';
+      $('reset-form')?.classList.add('hidden');
+      $('forgot-form')?.classList.remove('hidden');
+    });
+    $('forgot-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      await withLoading(btn, 'Sending OTP...', async () => {
+        try {
+          const email = $('forgot-email').value.trim();
+          const res = await api('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) });
+          pendingResetChallenge = res.challenge;
+          if ($('reset-email-label')) $('reset-email-label').textContent = res.email;
+          $('forgot-form').classList.add('hidden');
+          $('reset-form')?.classList.remove('hidden');
+          toast('Reset OTP sent to your email!');
+        } catch (err) { toast(err.message); }
+      });
+    });
+    $('reset-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      await withLoading(btn, 'Resetting...', async () => {
+        try {
+          await api('/auth/reset-password', {
+            method: 'POST',
+            body: JSON.stringify({ challenge: pendingResetChallenge, code: $('reset-code').value.trim(), new_password: $('reset-new-pw').value }),
+          });
+          pendingResetChallenge = '';
+          $('reset-form').classList.add('hidden');
+          $('login-form').classList.remove('hidden');
+          STATE.mode = 'cloudflare-d1';
+          await loadWorkspace();
+          toast('Password reset & signed in!');
+        } catch (err) { toast(err.message); }
+      });
+    });
+
     $('demo-btn').addEventListener('click', async () => {
       STATE.mode = 'demo';
       await loadWorkspace();
@@ -2919,6 +2971,49 @@
         toast(err.message || 'Could not delete account.');
       }
     }
+  });
+
+
+  const COMING_SOON_ITEMS = [
+    { id: 'cloud_files', title: 'Cloud Document Storage (PDF & Photo Vault)', desc: 'Upload and keep original license, permit, and contract PDFs/photos attached to every record.' },
+    { id: 'auto_email', title: 'Scheduled Email & WhatsApp Alerts', desc: 'Automated 30d, 7d, and 1d email reminders plus one-tap WhatsApp reminder links.' },
+    { id: 'custom_types', title: 'Custom Entity Types', desc: 'Create custom directories beyond Staff & Vendors — Clients, Vehicles, Properties, Machines, Students.' },
+    { id: 'asset_custody', title: 'Asset Custody & Handover Log', desc: 'Track which truck, laptop, keys, or device is assigned to which person and when.' },
+    { id: 'fines_log', title: 'Fine & Penalty Risk Log', desc: 'Track late renewal fines and traffic challans to measure money saved.' },
+    { id: 'service_schedule', title: 'Vehicle Service & Recurring Bills', desc: 'Track oil changes, inspections, rent, utilities, and AMC contracts in one place.' },
+  ];
+
+  function renderComingSoon() {
+    const el = $('coming-soon-list');
+    if (!el) return;
+    let votes = {};
+    try { votes = JSON.parse(localStorage.getItem('rp_cs_votes') || '{}'); } catch {}
+    el.innerHTML = COMING_SOON_ITEMS.map((item, idx) => {
+      const voted = !!votes[item.id];
+      return `
+        <div class="simple-row" style="grid-template-columns:36px 1fr auto;">
+          <div class="row-num">${idx + 1}</div>
+          <div>
+            <div style="font-weight:600;font-size:13.5px;">${esc(item.title)} <span class="badge badge-blue">Planned</span></div>
+            <div class="item-meta">${esc(item.desc)}</div>
+          </div>
+          <div class="row-actions">
+            <button type="button" class="btn ${voted ? 'btn-accent' : 'btn-secondary'} btn-sm" data-cs-vote="${item.id}">${voted ? 'Voted ✓' : 'Vote'}</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  document.addEventListener('click', (e) => {
+    const vb = e.target.closest('[data-cs-vote]');
+    if (!vb) return;
+    const key = vb.dataset.csVote;
+    let votes = {};
+    try { votes = JSON.parse(localStorage.getItem('rp_cs_votes') || '{}'); } catch {}
+    votes[key] = !votes[key];
+    try { localStorage.setItem('rp_cs_votes', JSON.stringify(votes)); } catch {}
+    renderComingSoon();
+    toast(votes[key] ? 'Vote saved!' : 'Vote removed.');
   });
 
 })();

@@ -2,11 +2,11 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '5.5.1';
+  const APP_VERSION = '6.0.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
-    token: localStorage.getItem('rp_v3_token') || '',
+    token: '', // Stored securely in HttpOnly cookie, not localStorage
     user: null,
     items: [],
     categories: [],
@@ -1335,7 +1335,8 @@
     const e = STATE.employees.find((x) => Number(x.id) === Number(empId));
     if (!e) return;
     const pUser = e.portal_username || String(e.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const pPass = e.portal_password || '—';
+    const pPassRaw = e.portal_password || '';
+    const pPass = pPassRaw.startsWith('pbkdf2$') ? 'Hidden (user-set)' : (pPassRaw || '—');
     const linked = STATE.items.filter((it) => Number(it.employee_id) === Number(e.id));
     const badgeCls = e.type === 'Vendor' ? 'badge-green' : 'badge-blue';
     const pwAlert = e.password_updated_at
@@ -1881,7 +1882,7 @@
             toast('Signed into your Portal');
           } else {
             STATE.token = res.token;
-            localStorage.setItem('rp_v3_token', res.token);
+            localStorage.removeItem('rp_v3_token'); // Security: cookie-only auth
             await loadWorkspace();
             toast('Signed in successfully');
           }
@@ -1907,7 +1908,7 @@
           });
           STATE.mode = 'cloudflare-d1';
           STATE.token = res.token;
-          localStorage.setItem('rp_v3_token', res.token);
+          localStorage.removeItem('rp_v3_token'); // Security: cookie-only auth
           await loadWorkspace();
           toast('Workspace created!');
         } catch (err) {
@@ -2171,7 +2172,8 @@
         const em = STATE.employees.find((x) => Number(x.id) === id);
         if (em) {
           const pUser = em.portal_username || String(em.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-          const txt = `Login: ${window.location.origin}/\nID: ${pUser}\nPassword: ${em.portal_password || '—'}`;
+          const pwText = String(em.portal_password || '').startsWith('pbkdf2$') ? '(changed by user)' : (em.portal_password || '—');
+          const txt = `Login: ${window.location.origin}/\nID: ${pUser}\nPassword: ${pwText}`;
           navigator.clipboard?.writeText(txt);
           toast(`Copied login for ${em.name}!`);
         }
@@ -2816,4 +2818,56 @@
   });
 
   boot();
+
+  // ── Security Cleanup: purge legacy localStorage admin token (HttpOnly cookie used now) ──
+  try { localStorage.removeItem('rp_v3_token'); } catch {}
+
+  const LEGAL_DOCS = {
+    privacy: {
+      title: 'Privacy Policy',
+      html: '<p><strong>RenewPing</strong> stores only the organization name, account email, staff/vendor records, and expiry metadata you enter. We never sell your data to third parties. Admin sessions use encrypted HttpOnly cookies, and admin passwords are hashed with PBKDF2. You can permanently delete your workspace and all data at any time from <strong>Settings → Delete Account &amp; All Data</strong>.</p>',
+    },
+    terms: {
+      title: 'Terms of Service',
+      html: '<p>By using RenewPing, you agree to enter only lawful business records you are authorized to manage. You are responsible for verifying critical legal, safety, and tax renewal deadlines before they lapse. Service is provided "as is" with scheduled automated reminders.</p>',
+    },
+    refund: {
+      title: 'Refund Policy',
+      html: '<p>Paid subscriptions may be cancelled at any time before the next billing date. If you experience a billing error or technical issue within 7 days of payment, contact your workspace administrator for a review and refund.</p>',
+    },
+  };
+
+  document.addEventListener('click', (e) => {
+    const lb = e.target.closest('[data-legal]');
+    if (!lb) return;
+    const doc = LEGAL_DOCS[lb.dataset.legal];
+    if (!doc) return;
+    if ($('legal-title')) $('legal-title').textContent = doc.title;
+    if ($('legal-body')) $('legal-body').innerHTML = doc.html;
+    openModal('legal-modal');
+  });
+
+  document.addEventListener('submit', async (e) => {
+    if (e.target && e.target.id === 'delete-account-form') {
+      e.preventDefault();
+      const pw = ($('del-acct-password')?.value || '').trim();
+      if (!pw) return;
+      if (!confirm('PERMANENT: Delete your entire organization, all documents, staff, and history? This cannot be undone.')) return;
+      try {
+        if (STATE.mode === 'demo') {
+          localStorage.removeItem(DEMO_KEY);
+          window.location.reload();
+          return;
+        }
+        await api('/account', { method: 'DELETE', body: JSON.stringify({ password: pw }) });
+        localStorage.removeItem('rp_v3_token');
+        localStorage.removeItem('rp_v5_portal_token');
+        toast('Account and all data permanently deleted.');
+        setTimeout(() => window.location.reload(), 800);
+      } catch (err) {
+        toast(err.message || 'Could not delete account.');
+      }
+    }
+  });
+
 })();

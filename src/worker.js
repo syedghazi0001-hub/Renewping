@@ -19,6 +19,7 @@ const SEC_HEADERS = {
   'X-XSS-Protection': '0',
   'X-Permitted-Cross-Domain-Policies': 'none',
   'Cross-Origin-Opener-Policy': 'same-origin',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
 };
 
 function withSecurityHeaders(res, isApi = false) {
@@ -26,6 +27,34 @@ function withSecurityHeaders(res, isApi = false) {
   Object.entries(SEC_HEADERS).forEach(([k, v]) => headers.set(k, v));
   if (isApi) headers.set('Cache-Control', 'no-store');
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+
+async function readJson(request) {
+  try {
+    const val = await request.json();
+    return val && typeof val === 'object' ? val : {};
+  } catch {
+    return null;
+  }
+}
+
+async function hashPortalPassword(plain) {
+  const salt = randomToken(8);
+  const h = await hashPassword(String(plain || ''), salt);
+  return `pbkdf2$${salt}$${h}`;
+}
+
+async function verifyPortalPassword(plain, stored) {
+  const s = String(stored || '');
+  if (!s) return false;
+  if (s.startsWith('pbkdf2$')) {
+    const parts = s.split('$');
+    if (parts.length !== 3) return false;
+    const h = await hashPassword(String(plain || ''), parts[1]);
+    return safeEqual(h, parts[2]);
+  }
+  return safeEqual(String(plain || ''), s);
 }
 
 function safeId(raw) { const n = Number(raw); return Number.isInteger(n) && n > 0 ? n : null; }
@@ -126,7 +155,7 @@ async function requirePortalAuth(request, env) {
   ).bind(empId).first();
   if (!emp) return null;
   const expected = await hashPassword(`${emp.id}:${emp.portal_password || ''}`, 'rp-portal-salt-v5');
-  if (sig !== expected.slice(0, 24)) return null;
+  if (!safeEqual(sig, expected.slice(0, 24))) return null;
   return emp;
 }
 
@@ -260,6 +289,7 @@ async function sendEmail(env, to, subject, html) {
 }
 
 async function runDailyReminders(env) {
+  try { await env.DB.prepare(`DELETE FROM sessions WHERE expires_at <= datetime('now')`).run(); } catch {}
   if (!env.DB) return { ok: false, error: 'DB missing' };
   const rows = await env.DB.prepare(
     `SELECT i.*, c.alert_email, c.name AS company_name, c.escalation_days
@@ -322,13 +352,13 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.5.1' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.0.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
   // ── AUTH ──
   if (path === '/auth/signup' && method === 'POST') {
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const companyName = String(b.company_name || '').trim();
     const name = String(b.name || '').trim();
     const email = String(b.email || '').trim().toLowerCase();
@@ -368,7 +398,7 @@ async function handleApi(request, env, path, segments) {
   if (path === '/auth/login' && method === 'POST') {
     const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
     if (isLoginBlocked(ip)) return err('Too many failed attempts. Wait 5 minutes.', 429);
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const identifier = String(b.email || b.username || '').trim().toLowerCase();
     const password = String(b.password || '');
     if (!identifier || !password) return err('Enter your Email / ID and password.', 400);
@@ -391,11 +421,13 @@ async function handleApi(request, env, path, segments) {
       }
     }
 
-    // 2. Auto-check Staff / Vendor Portal (employees table)
-    const emp = await env.DB.prepare(
+    // 2. Auto-check Staff / Vendor Portal (employees table, supports PBKDF2 hash & legacy)
+    const empCand = await env.DB.prepare(
       `SELECT e.*, c.name AS company_name FROM employees e JOIN companies c ON c.id = e.company_id
-       WHERE (LOWER(e.name) = ? OR LOWER(e.portal_username) = ? OR LOWER(e.email) = ?) AND e.portal_password = ? LIMIT 1`
-    ).bind(identifier, identifier, identifier, password).first();
+       WHERE LOWER(e.name) = ? OR LOWER(e.portal_username) = ? OR LOWER(e.email) = ? LIMIT 1`
+    ).bind(identifier, identifier, identifier).first();
+    const empOk = empCand && await verifyPortalPassword(password, empCand.portal_password);
+    const emp = empOk ? empCand : null;
     if (emp) {
       const sig = (await hashPassword(`${emp.id}:${emp.portal_password || ''}`, 'rp-portal-salt-v5')).slice(0, 24);
       const token = `pt_${emp.id}.${sig}`;
@@ -419,7 +451,7 @@ async function handleApi(request, env, path, segments) {
   if (path === '/auth/logout' && method === 'POST') {
     const token = getBearer(request);
     if (token) await env.DB.prepare(`DELETE FROM sessions WHERE token = ?`).bind(token).run();
-    return json({ ok: true }, 200, { 'Set-Cookie': 'rp_session=; Path=/; HttpOnly; Max-Age=0' });
+    return json({ ok: true }, 200, { 'Set-Cookie': 'rp_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0' });
   }
 
   // ── PUBLIC MAGIC LINK (SUBMISSION GOES TO APPROVAL QUEUE!) ──
@@ -444,7 +476,7 @@ async function handleApi(request, env, path, segments) {
     if (!link) return err('Upload link is invalid or expired.', 404);
     if (link.used_at) return err('This upload link was already used.', 409);
 
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const newExpiry = String(b.expiry_date || '').trim();
     const submittedBy = String(b.uploader_name || 'Vendor / Staff').trim();
     const fileName = b.file_name ? String(b.file_name).trim() : null;
@@ -470,7 +502,7 @@ async function handleApi(request, env, path, segments) {
 
   // ── STAFF / VENDOR SELF-SERVICE PORTAL ──
   if (path === '/portal/login' && method === 'POST') {
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const idInput = String(b.username || '').trim().toLowerCase();
     const pw = String(b.password || '').trim();
     if (!idInput || !pw) return err('Enter your Name/ID and password.', 400);
@@ -501,7 +533,7 @@ async function handleApi(request, env, path, segments) {
   if (path === '/portal/submit-renewal' && method === 'POST') {
     const emp = await requirePortalAuth(request, env);
     if (!emp) return err('Portal session expired.', 401);
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const itemId = parseInt(b.item_id, 10);
     const newExpiry = String(b.expiry_date || '').trim();
     if (!itemId || !isValidDate(newExpiry)) return err('Valid document and expiry date required.', 400);
@@ -524,7 +556,7 @@ async function handleApi(request, env, path, segments) {
   if (path === '/portal/change-password' && method === 'POST') {
     const emp = await requirePortalAuth(request, env);
     if (!emp) return err('Portal session expired.', 401);
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const oldPw = String(emp.portal_password || '');
     const newPw = String(b.new_password || '').trim();
     if (newPw.length < 4) return err('New password must be at least 4 characters.', 400);
@@ -607,7 +639,7 @@ async function handleApi(request, env, path, segments) {
 
   // Settings
   if (path === '/settings' && method === 'PUT') {
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     await env.DB.prepare(
       `UPDATE companies SET name = ?, alert_email = ?, reminder_days = ?, escalation_days = ? WHERE id = ?`
     ).bind(
@@ -623,7 +655,7 @@ async function handleApi(request, env, path, segments) {
 
   // Categories CRUD
   if (path === '/categories' && method === 'POST') {
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const name = String(b.name || '').trim();
     const color = /^#[0-9a-fA-F]{6}$/.test(b.color || '') ? b.color : '#059669';
     if (!name) return err('Category name required.', 400);
@@ -639,7 +671,7 @@ async function handleApi(request, env, path, segments) {
 
   // Branches CRUD
   if (path === '/branches' && method === 'POST') {
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const name = String(b.name || '').trim();
     const location = String(b.location || '').trim();
     if (!name) return err('Branch name required.', 400);
@@ -659,7 +691,7 @@ async function handleApi(request, env, path, segments) {
     if ((cntRow?.cnt || 0) >= auth.employee_limit) {
       return err(`Plan limit: ${auth.employee_limit} employee(s) on ${auth.plan.toUpperCase()} plan. Upgrade for 15 or unlimited.`, 402);
     }
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const name = String(b.name || '').trim();
     if (!name) return err('Name required.', 400);
     const pUser = makePortalUsername(name);
@@ -682,7 +714,7 @@ async function handleApi(request, env, path, segments) {
 
   // Items Bulk CSV Import (auto-creates missing categories, branches & staff within plan limits)
   if (path === '/items/bulk' && method === 'POST') {
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const rows = Array.isArray(b.rows) ? b.rows : [];
     const [cntRow, catRows, brRows, empRows] = await Promise.all([
       env.DB.prepare(`SELECT COUNT(*) AS cnt FROM items WHERE company_id = ?`).bind(auth.company_id).first(),
@@ -767,7 +799,7 @@ async function handleApi(request, env, path, segments) {
     const cntRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM items WHERE company_id = ?`).bind(auth.company_id).first();
     if ((cntRow?.cnt || 0) >= auth.item_limit) return err(`Item limit reached (${auth.item_limit}). Upgrade plan.`, 402);
 
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const title = String(b.title || '').trim();
     const expiry = String(b.expiry_date || '').trim();
     if (!title || !isValidDate(expiry)) return err('Title and valid expiry date required.', 400);
@@ -802,7 +834,7 @@ async function handleApi(request, env, path, segments) {
 
   // Items Sub-routes
   if (segments[0] === 'items' && segments[1]) {
-    const itemId = parseInt(segments[1], 10);
+    const itemId = safeId(segments[1]); if (!itemId) return err('Invalid item ID.', 400);
     if (Number.isNaN(itemId)) return err('Invalid ID.', 400);
 
     if (segments[2] === 'history' && method === 'GET') {
@@ -815,7 +847,7 @@ async function handleApi(request, env, path, segments) {
     if (segments[2] === 'renew' && method === 'POST') {
       const existing = await env.DB.prepare(`SELECT * FROM items WHERE id = ? AND company_id = ?`).bind(itemId, auth.company_id).first();
       if (!existing) return err('Item not found.', 404);
-      const b = await request.json();
+      const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
       const newExpiry = String(b.new_expiry_date || '').trim();
       if (!isValidDate(newExpiry)) return err('Valid new expiry date required.', 400);
       if (b.file_name && existing.file_name && String(b.file_name).trim().toLowerCase() === String(existing.file_name).trim().toLowerCase()) {
@@ -840,7 +872,7 @@ async function handleApi(request, env, path, segments) {
     }
 
     if (segments[2] === 'checklist' && method === 'PUT') {
-      const b = await request.json();
+      const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
       const list = Array.isArray(b.checklist) ? b.checklist : [];
       await env.DB.prepare(`UPDATE items SET checklist_json = ?, updated_at = datetime('now') WHERE id = ? AND company_id = ?`)
         .bind(JSON.stringify(list), itemId, auth.company_id).run();
@@ -858,7 +890,7 @@ async function handleApi(request, env, path, segments) {
     }
 
     if (method === 'PUT') {
-      const b = await request.json();
+      const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
       const catRes = await resolveOrCreateCategory(env, auth, b.category);
       const holderRes = await resolveOrCreateHolder(
         env, auth, b.employee_id, b.holder_name, b.holder_type, b.branch_name, b.owner_email
@@ -897,8 +929,8 @@ async function handleApi(request, env, path, segments) {
 
   // Approvals Queue
   if (segments[0] === 'approvals' && segments[1] && method === 'POST') {
-    const id = parseInt(segments[1], 10);
-    const b = await request.json();
+    const id = safeId(segments[1]); if (!id) return err('Invalid ID.', 400);
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const action = b.action === 'approve' ? 'approve' : 'reject';
     const app = await env.DB.prepare(`SELECT * FROM approvals WHERE id = ? AND company_id = ? AND status = 'pending'`).bind(id, auth.company_id).first();
     if (!app) return err('Pending approval not found.', 404);
@@ -931,7 +963,7 @@ async function handleApi(request, env, path, segments) {
 
   // Company Holidays Notice Board CRUD
   if (path === '/holidays' && method === 'POST') {
-    const b = await request.json();
+    const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const title = String(b.title || '').trim();
     const start = String(b.start_date || '').trim();
     const end = isValidDate(b.end_date) ? b.end_date : start;
@@ -951,7 +983,7 @@ async function handleApi(request, env, path, segments) {
 
   // Clear password-updated badge after admin reviews
   if (segments[0] === 'employees' && segments[1] && segments[2] === 'ack-password' && method === 'POST') {
-    await env.DB.prepare(`UPDATE employees SET password_updated_at = NULL WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    await env.DB.prepare(`UPDATE employees SET password_updated_at = NULL WHERE id = ? AND company_id = ?`).bind(safeId(segments[1]) || 0, auth.company_id).run();
     return json({ ok: true });
   }
 
@@ -967,6 +999,34 @@ async function handleApi(request, env, path, segments) {
     const _id = safeId(segments[1]); if (!_id) return err('Invalid ID.', 400);
     await env.DB.prepare(`DELETE FROM notifications WHERE id = ? AND company_id = ?`).bind(_id, auth.company_id).run();
     return json({ ok: true });
+  }
+
+
+  // ── ACCOUNT DELETION (GDPR / Privacy Compliance) ──
+  if (path === '/account' && method === 'DELETE') {
+    const b = await readJson(request);
+    if (!b || !b.password) return err('Confirm your password to delete the workspace.', 400);
+    const u = await env.DB.prepare(`SELECT password_hash, password_salt FROM users WHERE id = ? AND company_id = ?`).bind(auth.user_id, auth.company_id).first();
+    if (!u) return err('Account not found.', 404);
+    const check = await hashPassword(String(b.password), u.password_salt);
+    if (!safeEqual(check, u.password_hash)) return err('Incorrect password.', 403);
+    const cid = auth.company_id;
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM audit_logs WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM notifications WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM magic_links WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM approvals WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM item_history WHERE item_id IN (SELECT id FROM items WHERE company_id = ?)`).bind(cid),
+      env.DB.prepare(`DELETE FROM items WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM holidays WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM employees WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM categories WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM branches WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM sessions WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM users WHERE company_id = ?`).bind(cid),
+      env.DB.prepare(`DELETE FROM companies WHERE id = ?`).bind(cid),
+    ]);
+    return json({ ok: true, deleted: true }, 200, { 'Set-Cookie': 'rp_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0' });
   }
 
   return err(`Route not found: ${method} ${path}`, 404);

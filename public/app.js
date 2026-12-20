@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.6.0';
+  const APP_VERSION = '6.6.1';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -325,11 +325,22 @@
     if (window.Tesseract) return Promise.resolve(window.Tesseract);
     if (tesseractPromise) return tesseractPromise;
     tesseractPromise = new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
-      s.onload = () => resolve(window.Tesseract);
-      s.onerror = () => reject(new Error('Could not load OCR engine from CDN. Check internet connection.'));
-      document.head.appendChild(s);
+      const urls = [
+        'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js',
+        'https://unpkg.com/tesseract.js@5/dist/tesseract.min.js',
+      ];
+      let idx = 0;
+      function tryLoad() {
+        if (window.Tesseract) return resolve(window.Tesseract);
+        if (idx >= urls.length) return reject(new Error('Could not load OCR engine from CDN. Check internet connection.'));
+        const s = document.createElement('script');
+        s.src = urls[idx++];
+        s.crossOrigin = 'anonymous';
+        s.onload = () => resolve(window.Tesseract);
+        s.onerror = () => tryLoad();
+        document.head.appendChild(s);
+      }
+      tryLoad();
     });
     return tesseractPromise;
   }

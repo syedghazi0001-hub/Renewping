@@ -594,30 +594,42 @@
     const emailMatch = cleanedText.match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/);
     const owner_email = emailMatch ? emailMatch[0].toLowerCase() : '';
 
-    // 8. Category auto-detection (matches workspace categories + keywords)
+    // 8. Category auto-detection — ALWAYS prioritize Document Title before body/banner text!
     let category = '';
+    const titleLower = (title || '').toLowerCase();
     const catKeywords = [
       { keys: ['permit', 'safety permit', 'excise', 'clearance'], match: 'Permit' },
       { keys: ['insurance', 'policy', 'coverage', 'premium', 'underwriter'], match: 'Insurance' },
-      { keys: ['license', 'licence', 'operating license', 'driver'], match: 'License' },
       { keys: ['contract', 'agreement', 'lease', 'msa', 'sla'], match: 'Contract' },
       { keys: ['domain', 'ssl', 'tls', 'dns', 'hosting'], match: 'Domain / SSL' },
       { keys: ['certification', 'certificate', 'iso', 'noc', 'fire safety', 'inspection'], match: 'Certification' },
+      { keys: ['license', 'licence', 'operating license', 'driver'], match: 'License' },
     ];
-    for (const c of STATE.categories) {
-      if (fullLower.includes(c.name.toLowerCase())) {
-        category = c.name;
-        break;
+    const resolveCatName = (name) => {
+      const found = STATE.categories.find((c) => c.name.toLowerCase() === name.toLowerCase());
+      return found ? found.name : name;
+    };
+    // Priority A: Exact keyword in Document Title
+    if (titleLower) {
+      for (const c of STATE.categories) {
+        if (titleLower.includes(c.name.toLowerCase())) { category = c.name; break; }
+      }
+      if (!category) {
+        for (const ck of catKeywords) {
+          if (ck.keys.some((k) => titleLower.includes(k))) { category = resolveCatName(ck.match); break; }
+        }
       }
     }
+    // Priority B: Keywords in full text
     if (!category) {
-      const targetText = `${title} ${cleanedText}`.toLowerCase();
       for (const ck of catKeywords) {
-        if (ck.keys.some((k) => targetText.includes(k))) {
-          const found = STATE.categories.find((c) => c.name.toLowerCase() === ck.match.toLowerCase());
-          category = found ? found.name : ck.match;
-          break;
-        }
+        if (ck.keys.some((k) => fullLower.includes(k))) { category = resolveCatName(ck.match); break; }
+      }
+    }
+    // Priority C: Any custom workspace category in full text
+    if (!category) {
+      for (const c of STATE.categories) {
+        if (fullLower.includes(c.name.toLowerCase())) { category = c.name; break; }
       }
     }
 
@@ -886,8 +898,10 @@
     renderItems();
     renderApprovals();
     renderCalendar();
-    renderEmployees();
-    renderCategoriesAndBranches();
+    renderStaff();
+    renderVendors();
+    renderCategories();
+    renderBranches();
     renderBudget();
     renderAudit();
     renderNotifications();
@@ -911,11 +925,16 @@
     const itemBr = $('item-branch');
     itemBr.innerHTML = `<option value="">— None —</option>` + STATE.branches.map((b) => `<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('');
 
-    const empBr = $('emp-branch');
-    empBr.innerHTML = `<option value="">— None —</option>` + STATE.branches.map((b) => `<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('');
+    const branchOpts = `<option value="">— None —</option>` + STATE.branches.map((b) => `<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('');
+    if ($('staff-branch')) $('staff-branch').innerHTML = branchOpts;
+    if ($('vendor-branch')) $('vendor-branch').innerHTML = branchOpts;
 
     const itemEmp = $('item-employee');
-    itemEmp.innerHTML = `<option value="">— None —</option>` + STATE.employees.map((e) => `<option value="${e.id}">${esc(e.name)} (${esc(e.type)})</option>`).join('');
+    const staffOnly = STATE.employees.filter((e) => e.type !== 'Vendor');
+    const vendorsOnly = STATE.employees.filter((e) => e.type === 'Vendor');
+    itemEmp.innerHTML = `<option value="">— None —</option>`
+      + (staffOnly.length ? `<optgroup label="Staff">${staffOnly.map((e) => `<option value="${e.id}">${esc(e.name)} (${esc(e.type)})</option>`).join('')}</optgroup>` : '')
+      + (vendorsOnly.length ? `<optgroup label="Vendors">${vendorsOnly.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</optgroup>` : '');
   }
 
   function renderDashboard() {
@@ -1113,61 +1132,83 @@
     $('calendar-grid').innerHTML = `<div class="cal-grid">${headers}${cells}</div>`;
   }
 
-  function renderEmployees() {
-    const limit = STATE.user?.employee_limit || 1;
-    $('emp-limit-sub').textContent = `Plan usage: ${STATE.employees.length} / ${limit} staff/vendor(s)`;
-    const grid = $('employees-grid');
-    if (!STATE.employees.length) {
-      grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted);">No staff or vendors added yet.</div>`;
-      return;
-    }
-    grid.innerHTML = STATE.employees
-      .map((e) => {
-        const linkedCount = STATE.items.filter((it) => Number(it.employee_id) === Number(e.id)).length;
-        return `
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-            <div>
-              <h3 style="margin-bottom:2px;">${esc(e.name)}</h3>
-              <div style="font-size:12px;color:var(--muted);">${esc(e.role_title || e.type)} ${e.branch_name ? '· ' + esc(e.branch_name) : ''}</div>
-            </div>
-            <span class="badge badge-blue">${esc(e.type)}</span>
+  function renderPersonCard(e, badgeCls) {
+    const linkedCount = STATE.items.filter((it) => Number(it.employee_id) === Number(e.id)).length;
+    return `
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div>
+            <h3 style="margin-bottom:2px;">${esc(e.name)}</h3>
+            <div style="font-size:12px;color:var(--muted);">${esc(e.role_title || e.type)} ${e.branch_name ? '· ' + esc(e.branch_name) : ''}</div>
           </div>
-          <div style="font-size:12.5px;color:var(--muted);margin:12px 0;">
-            <div>${esc(e.email || 'No email')}</div>
-            <div style="margin-top:4px;font-weight:600;color:var(--text);">${linkedCount} linked document(s)</div>
-          </div>
-          <button class="btn btn-danger btn-sm" data-action="del-emp" data-id="${e.id}">Remove</button>
-        </div>`;
-      })
-      .join('');
+          <span class="badge ${badgeCls}">${esc(e.type)}</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--muted);margin:12px 0;">
+          <div>${esc(e.email || 'No email')}${e.phone ? ' · ' + esc(e.phone) : ''}</div>
+          <div style="margin-top:4px;font-weight:600;color:var(--text);">${linkedCount} linked document(s)</div>
+        </div>
+        <button class="btn btn-danger btn-sm" data-action="del-emp" data-id="${e.id}">Remove</button>
+      </div>`;
   }
 
-  function renderCategoriesAndBranches() {
+  function renderStaff() {
+    const limit = STATE.user?.employee_limit || 1;
+    const list = STATE.employees.filter((e) => e.type !== 'Vendor');
+    $('staff-limit-sub').textContent = `${list.length} staff member(s) · Total plan slots used: ${STATE.employees.length} / ${limit}`;
+    const grid = $('staff-grid');
+    if (!list.length) {
+      grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted);">No staff members added yet. Click <strong>+ Add Staff Member</strong> to create one.</div>`;
+      return;
+    }
+    grid.innerHTML = list.map((e) => renderPersonCard(e, 'badge-blue')).join('');
+  }
+
+  function renderVendors() {
+    const limit = STATE.user?.employee_limit || 1;
+    const list = STATE.employees.filter((e) => e.type === 'Vendor');
+    $('vendor-limit-sub').textContent = `${list.length} vendor(s) · Total plan slots used: ${STATE.employees.length} / ${limit}`;
+    const grid = $('vendors-grid');
+    if (!list.length) {
+      grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted);">No vendors added yet. Click <strong>+ Add Vendor</strong> or scan a document with OCR.</div>`;
+      return;
+    }
+    grid.innerHTML = list.map((e) => renderPersonCard(e, 'badge-green')).join('');
+  }
+
+  function renderCategories() {
     $('categories-list').innerHTML = STATE.categories.length
       ? STATE.categories
-          .map(
-            (c) => `
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);">
-            <span style="display:flex;align-items:center;gap:8px;font-weight:600;">
-              <span style="width:12px;height:12px;border-radius:50%;background:${esc(c.color || '#059669')};display:inline-block;"></span>
-              ${esc(c.name)}
-            </span>
-            <button class="btn btn-danger btn-sm" data-action="del-cat" data-id="${c.id}">×</button>
-          </div>`
-          )
+          .map((c) => {
+            const count = STATE.items.filter((it) => String(it.category || '').toLowerCase() === String(c.name).toLowerCase()).length;
+            return `
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);">
+              <span style="display:flex;align-items:center;gap:10px;font-weight:600;">
+                <span style="width:12px;height:12px;border-radius:50%;background:${esc(c.color || '#059669')};display:inline-block;"></span>
+                ${esc(c.name)}
+                <span class="badge badge-gray">${count} doc(s)</span>
+              </span>
+              <button class="btn btn-danger btn-sm" data-action="del-cat" data-id="${c.id}">Remove</button>
+            </div>`;
+          })
           .join('')
       : `<div class="empty-state" style="padding:14px 0;">No categories yet.</div>`;
+  }
 
+  function renderBranches() {
     $('branches-list').innerHTML = STATE.branches.length
       ? STATE.branches
-          .map(
-            (b) => `
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);">
-            <div><strong style="font-size:13.5px;">${esc(b.name)}</strong> <span style="font-size:12px;color:var(--muted);">${esc(b.location || '')}</span></div>
-            <button class="btn btn-danger btn-sm" data-action="del-branch" data-id="${b.id}">×</button>
-          </div>`
-          )
+          .map((b) => {
+            const count = STATE.items.filter((it) => String(it.branch_name || '').toLowerCase() === String(b.name).toLowerCase()).length;
+            return `
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);">
+              <div>
+                <strong style="font-size:13.5px;">${esc(b.name)}</strong>
+                <span style="font-size:12px;color:var(--muted);margin-left:6px;">${esc(b.location || '')}</span>
+                <span class="badge badge-gray" style="margin-left:6px;">${count} doc(s)</span>
+              </div>
+              <button class="btn btn-danger btn-sm" data-action="del-branch" data-id="${b.id}">Remove</button>
+            </div>`;
+          })
           .join('')
       : `<div class="empty-state" style="padding:14px 0;">No branches yet.</div>`;
   }
@@ -1801,6 +1842,11 @@
           let savedAlert = null;
           let holderMsg = '';
           if (STATE.mode === 'demo') {
+            // Auto-create missing category in Demo mode
+            if (payload.category && !STATE.categories.some((c) => c.name.toLowerCase() === payload.category.toLowerCase())) {
+              STATE.categories.push({ id: Date.now() + 7, name: payload.category, color: payload.category.toLowerCase() === 'permit' ? '#d97706' : '#059669' });
+              holderMsg += ` · Auto-added Category: ${payload.category}`;
+            }
             // Auto-link or auto-create holder in Demo mode
             if (!payload.employee_id && payload.holder_name) {
               const ex = STATE.employees.find((em) => em.name.toLowerCase() === payload.holder_name.toLowerCase());
@@ -1836,7 +1882,8 @@
               ? await api(`/items/${id}`, { method: 'PUT', body: JSON.stringify(payload) })
               : await api('/items', { method: 'POST', body: JSON.stringify(payload) });
             savedAlert = res.alert || null;
-            if (res.holder?.autoCreated) holderMsg = ` · Auto-added ${res.holder.holderType}: ${res.holder.holderName}`;
+            if (res.category?.autoCreated) holderMsg += ` · Auto-added Category: ${res.category.name}`;
+            if (res.holder?.autoCreated) holderMsg += ` · Auto-added ${res.holder.holderType}: ${res.holder.holderName}`;
             else if (res.holder?.limitReached) holderMsg = ` · Staff limit reached (${res.holder.holderName} skipped)`;
           }
           closeModal('item-modal');
@@ -1906,30 +1953,58 @@
       });
     });
 
-    // Employee modal & save
-    $('add-emp-btn').addEventListener('click', () => { $('emp-form').reset(); openModal('emp-modal'); });
-    $('emp-form').addEventListener('submit', async (e) => {
+    // Separate Staff modal & save
+    $('add-staff-btn').addEventListener('click', () => { $('staff-form').reset(); openModal('staff-modal'); });
+    $('staff-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const payload = {
-        name: $('emp-name').value.trim(),
-        type: $('emp-type').value,
-        role_title: $('emp-role').value.trim(),
-        email: $('emp-email').value.trim(),
-        branch_name: $('emp-branch').value,
+        name: $('staff-name').value.trim(),
+        type: $('staff-type').value,
+        role_title: $('staff-role').value.trim(),
+        email: $('staff-email').value.trim(),
+        branch_name: $('staff-branch').value,
       };
       try {
         if (STATE.mode === 'demo') {
           if (STATE.employees.length >= (STATE.user.employee_limit || 1)) {
-            throw new Error(`Free plan limit: ${STATE.user.employee_limit} employee. Upgrade to Starter ($12-$15/mo) for 15.`);
+            throw new Error(`Free plan limit: ${STATE.user.employee_limit} slot. Upgrade to Starter ($12-$15/mo) for 15.`);
           }
           STATE.employees.push({ id: Date.now(), ...payload });
-          addDemoAudit('EMPLOYEE_ADDED', payload.name);
+          addDemoAudit('STAFF_ADDED', payload.name);
         } else {
           await api('/employees', { method: 'POST', body: JSON.stringify(payload) });
         }
-        closeModal('emp-modal');
+        closeModal('staff-modal');
         await refreshWorkspace();
-        toast('Added to directory');
+        toast('Staff member added');
+      } catch (err) { toast(err.message); }
+    });
+
+    // Separate Vendor modal & save
+    $('add-vendor-btn').addEventListener('click', () => { $('vendor-form').reset(); openModal('vendor-modal'); });
+    $('vendor-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        name: $('vendor-name').value.trim(),
+        type: 'Vendor',
+        role_title: $('vendor-role').value.trim(),
+        phone: $('vendor-phone').value.trim(),
+        email: $('vendor-email').value.trim(),
+        branch_name: $('vendor-branch').value,
+      };
+      try {
+        if (STATE.mode === 'demo') {
+          if (STATE.employees.length >= (STATE.user.employee_limit || 1)) {
+            throw new Error(`Free plan limit: ${STATE.user.employee_limit} slot. Upgrade to Starter ($12-$15/mo) for 15.`);
+          }
+          STATE.employees.push({ id: Date.now(), ...payload });
+          addDemoAudit('VENDOR_ADDED', payload.name);
+        } else {
+          await api('/employees', { method: 'POST', body: JSON.stringify(payload) });
+        }
+        closeModal('vendor-modal');
+        await refreshWorkspace();
+        toast('Vendor added');
       } catch (err) { toast(err.message); }
     });
 

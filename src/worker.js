@@ -93,6 +93,28 @@ async function seedCompanyDefaults(env, companyId) {
 }
 
 
+
+async function resolveOrCreateCategory(env, auth, catNameRaw) {
+  const catName = String(catNameRaw || 'License').trim() || 'License';
+  const existing = await env.DB.prepare(
+    `SELECT id, name FROM categories WHERE company_id = ? AND LOWER(name) = LOWER(?) LIMIT 1`
+  ).bind(auth.company_id, catName).first();
+  if (existing) return { name: existing.name, autoCreated: false };
+
+  const palette = {
+    permit: '#d97706',
+    license: '#2563eb',
+    insurance: '#059669',
+    contract: '#7c3aed',
+    'domain / ssl': '#0891b2',
+    certification: '#dc2626',
+  };
+  const color = palette[catName.toLowerCase()] || '#059669';
+  await env.DB.prepare(`INSERT INTO categories (company_id, name, color) VALUES (?, ?, ?)`).bind(auth.company_id, catName, color).run();
+  await logAudit(env, auth.company_id, null, auth.name, 'CATEGORY_AUTO_CREATED', `${catName} via Document Save`);
+  return { name: catName, autoCreated: true };
+}
+
 async function resolveOrCreateHolder(env, auth, employeeIdRaw, holderNameRaw, holderTypeRaw, branchName, ownerEmail) {
   let empId = employeeIdRaw ? parseInt(employeeIdRaw, 10) : null;
   if (empId && !Number.isNaN(empId)) return { empId, autoCreated: false, holderName: null, holderType: null };
@@ -216,7 +238,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '3.2.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '3.3.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -550,6 +572,7 @@ async function handleApi(request, env, path, segments) {
     const expiry = String(b.expiry_date || '').trim();
     if (!title || !isValidDate(expiry)) return err('Title and valid expiry date required.', 400);
 
+    const catRes = await resolveOrCreateCategory(env, auth, b.category);
     const holderRes = await resolveOrCreateHolder(
       env, auth, b.employee_id, b.holder_name, b.holder_type, b.branch_name, b.owner_email
     );
@@ -558,7 +581,7 @@ async function handleApi(request, env, path, segments) {
       `INSERT INTO items (company_id, title, category, branch_name, entity_name, employee_id, owner_email, notice_date, expiry_date, grace_date, deadline_type, renewal_cost, reminder_days, checklist_json, custom_fields_json, file_name, notes)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
-      auth.company_id, title, String(b.category || 'License'), String(b.branch_name || ''),
+      auth.company_id, title, catRes.name, String(b.branch_name || ''),
       String(b.entity_name || ''), holderRes.empId,
       String(b.owner_email || ''), isValidDate(b.notice_date) ? b.notice_date : null, expiry,
       isValidDate(b.grace_date) ? b.grace_date : null, dtype,
@@ -574,7 +597,7 @@ async function handleApi(request, env, path, segments) {
       env, auth.company_id, itemId, title, String(b.category || 'License'),
       String(b.entity_name || ''), String(b.branch_name || ''), expiry, dtype
     );
-    return json({ ok: true, id: itemId, alert, holder: holderRes }, 201);
+    return json({ ok: true, id: itemId, alert, holder: holderRes, category: catRes }, 201);
   }
 
   // Items Sub-routes
@@ -630,6 +653,7 @@ async function handleApi(request, env, path, segments) {
 
     if (method === 'PUT') {
       const b = await request.json();
+      const catRes = await resolveOrCreateCategory(env, auth, b.category);
       const holderRes = await resolveOrCreateHolder(
         env, auth, b.employee_id, b.holder_name, b.holder_type, b.branch_name, b.owner_email
       );
@@ -640,7 +664,7 @@ async function handleApi(request, env, path, segments) {
         `UPDATE items SET title = ?, category = ?, branch_name = ?, entity_name = ?, employee_id = ?, owner_email = ?, notice_date = ?, expiry_date = ?, grace_date = ?, deadline_type = ?, renewal_cost = ?, reminder_days = ?, custom_fields_json = ?, file_name = COALESCE(?, file_name), notes = ?, last_reminder_stage = NULL, updated_at = datetime('now')
          WHERE id = ? AND company_id = ?`
       ).bind(
-        titleStr, String(b.category || 'License'), String(b.branch_name || ''),
+        titleStr, catRes.name, String(b.branch_name || ''),
         String(b.entity_name || ''), holderRes.empId,
         String(b.owner_email || ''), isValidDate(b.notice_date) ? b.notice_date : null,
         expStr, isValidDate(b.grace_date) ? b.grace_date : null,
@@ -654,7 +678,7 @@ async function handleApi(request, env, path, segments) {
         env, auth.company_id, itemId, titleStr, String(b.category || 'License'),
         String(b.entity_name || ''), String(b.branch_name || ''), expStr, dtype
       );
-      return json({ ok: true, alert, holder: holderRes });
+      return json({ ok: true, alert, holder: holderRes, category: catRes });
     }
 
     if (method === 'DELETE') {

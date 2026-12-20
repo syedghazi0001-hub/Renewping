@@ -94,13 +94,21 @@
           <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
           <span class="sb-label">Calendar</span>
         </button>
-        <button class="sb-item" data-view="employees">
-          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87m-4-12a4 4 0 010 7.75"/></svg>
-          <span class="sb-label">Staff & Vendors</span>
+        <button class="sb-item" data-view="staff">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+          <span class="sb-label">Staff</span>
+        </button>
+        <button class="sb-item" data-view="vendors">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4"/><path d="M9 9v.01M9 12v.01M9 15v.01M9 18v.01"/></svg>
+          <span class="sb-label">Vendors</span>
         </button>
         <button class="sb-item" data-view="categories">
           <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A2 2 0 013 12V7a4 4 0 014-4z"/></svg>
-          <span class="sb-label">Categories & Branches</span>
+          <span class="sb-label">Categories</span>
+        </button>
+        <button class="sb-item" data-view="branches">
+          <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z"/><circle cx="12" cy="10" r="3"/></svg>
+          <span class="sb-label">Branches</span>
         </button>
         <button class="sb-item" data-view="budget">
           <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 1v22m5-18H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
@@ -258,47 +266,63 @@
         <div class="panel" id="calendar-grid"></div>
       </main>
 
-      <!-- STAFF & VENDORS VIEW -->
-      <main class="content hidden" id="view-employees">
+      <!-- STAFF VIEW (SEPARATE) -->
+      <main class="content hidden" id="view-staff">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Staff & Vendors</h1>
-            <p class="page-sub" id="emp-limit-sub">Plan usage: 0 / 1 employee</p>
+            <h1 class="page-title">Staff Directory</h1>
+            <p class="page-sub" id="staff-limit-sub">Employees &amp; Contractors</p>
           </div>
-          <button class="btn btn-primary btn-sm" id="add-emp-btn">+ Add Person / Vendor</button>
+          <button class="btn btn-primary btn-sm" id="add-staff-btn">+ Add Staff Member</button>
         </div>
-        <div class="grid-3" id="employees-grid"></div>
+        <div class="grid-3" id="staff-grid"></div>
       </main>
 
-      <!-- CATEGORIES & BRANCHES VIEW -->
+      <!-- VENDORS VIEW (SEPARATE) -->
+      <main class="content hidden" id="view-vendors">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">Vendors Directory</h1>
+            <p class="page-sub" id="vendor-limit-sub">External suppliers, transport &amp; partner companies</p>
+          </div>
+          <button class="btn btn-accent btn-sm" id="add-vendor-btn">+ Add Vendor</button>
+        </div>
+        <div class="grid-3" id="vendors-grid"></div>
+      </main>
+
+      <!-- CATEGORIES VIEW (SEPARATE) -->
       <main class="content hidden" id="view-categories">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Categories & Branches</h1>
-            <p class="page-sub">Add custom categories and departments for your own workflow.</p>
+            <h1 class="page-title">Document Categories</h1>
+            <p class="page-sub">Manage custom categories and see linked document counts.</p>
           </div>
         </div>
-        <div class="grid-2">
-          <div class="card">
-            <h3>Custom Categories</h3>
-            <p class="card-sub">Create personal or company-specific document types.</p>
-            <form id="cat-form" style="display:flex;gap:8px;margin-bottom:14px;">
-              <input type="text" id="new-cat-name" required placeholder="e.g. Visa, Tax, Fleet" class="search-input" style="flex:1;min-width:0;" />
-              <input type="color" id="new-cat-color" value="#059669" style="width:42px;height:38px;border:1px solid var(--border);border-radius:8px;padding:2px;cursor:pointer;" />
-              <button type="submit" class="btn btn-accent btn-sm">Add</button>
-            </form>
-            <div id="categories-list"></div>
+        <div class="card" style="max-width:680px;">
+          <form id="cat-form" style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;">
+            <input type="text" id="new-cat-name" required placeholder="e.g. Permit, Visa, Tax, Fleet" class="search-input" style="flex:1;min-width:180px;" />
+            <input type="color" id="new-cat-color" value="#059669" style="width:44px;height:38px;border:1px solid var(--border);border-radius:8px;padding:2px;cursor:pointer;" />
+            <button type="submit" class="btn btn-accent btn-sm">+ Add Category</button>
+          </form>
+          <div id="categories-list"></div>
+        </div>
+      </main>
+
+      <!-- BRANCHES VIEW (SEPARATE) -->
+      <main class="content hidden" id="view-branches">
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">Branches &amp; Departments</h1>
+            <p class="page-sub">Separate record of offices, warehouses, and departments.</p>
           </div>
-          <div class="card">
-            <h3>Branches & Departments</h3>
-            <p class="card-sub">Organize documents by office, site, or department.</p>
-            <form id="branch-form" style="display:flex;gap:8px;margin-bottom:14px;">
-              <input type="text" id="new-branch-name" required placeholder="e.g. Warehouse B" class="search-input" style="flex:1;min-width:0;" />
-              <input type="text" id="new-branch-loc" placeholder="City" class="search-input" style="width:110px;min-width:0;" />
-              <button type="submit" class="btn btn-primary btn-sm">Add</button>
-            </form>
-            <div id="branches-list"></div>
-          </div>
+        </div>
+        <div class="card" style="max-width:680px;">
+          <form id="branch-form" style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;">
+            <input type="text" id="new-branch-name" required placeholder="e.g. Warehouse B, HR Dept" class="search-input" style="flex:1;min-width:180px;" />
+            <input type="text" id="new-branch-loc" placeholder="City / Location" class="search-input" style="width:160px;min-width:120px;" />
+            <button type="submit" class="btn btn-primary btn-sm">+ Add Branch</button>
+          </form>
+          <div id="branches-list"></div>
         </div>
       </main>
 
@@ -444,26 +468,51 @@
     </div>
   </div>
 
-  <!-- ── EMPLOYEE MODAL ── -->
-  <div id="emp-modal" class="modal-backdrop hidden">
+  <!-- ── STAFF MODAL (SEPARATE) ── -->
+  <div id="staff-modal" class="modal-backdrop hidden">
     <div class="modal" style="max-width:440px;">
       <div class="modal-head">
-        <div class="modal-title">Add Staff / Vendor</div>
-        <button class="btn-icon" data-close="emp-modal">✕</button>
+        <div class="modal-title">Add Staff Member</div>
+        <button class="btn-icon" data-close="staff-modal">✕</button>
       </div>
-      <form id="emp-form">
-        <div class="field"><label>Full Name / Company *</label><input type="text" id="emp-name" required /></div>
+      <form id="staff-form">
+        <div class="field"><label>Full Name *</label><input type="text" id="staff-name" required placeholder="e.g. Ali Hassan" /></div>
         <div class="field-row">
-          <div class="field"><label>Type</label><select id="emp-type"><option value="Employee">Employee</option><option value="Vendor">Vendor</option><option value="Contractor">Contractor</option></select></div>
-          <div class="field"><label>Role / Title</label><input type="text" id="emp-role" placeholder="Driver, Doctor..." /></div>
+          <div class="field"><label>Employment Type</label><select id="staff-type"><option value="Employee">Employee</option><option value="Contractor">Contractor</option></select></div>
+          <div class="field"><label>Role / Title</label><input type="text" id="staff-role" placeholder="Driver, Engineer..." /></div>
         </div>
         <div class="field-row">
-          <div class="field"><label>Email</label><input type="email" id="emp-email" /></div>
-          <div class="field"><label>Branch</label><select id="emp-branch"></select></div>
+          <div class="field"><label>Email</label><input type="email" id="staff-email" /></div>
+          <div class="field"><label>Branch</label><select id="staff-branch"></select></div>
         </div>
         <div class="modal-foot">
-          <button type="button" class="btn btn-secondary" data-close="emp-modal">Cancel</button>
-          <button type="submit" class="btn btn-accent">Save</button>
+          <button type="button" class="btn btn-secondary" data-close="staff-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Staff</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ── VENDOR MODAL (SEPARATE) ── -->
+  <div id="vendor-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:440px;">
+      <div class="modal-head">
+        <div class="modal-title">Add Vendor / Company</div>
+        <button class="btn-icon" data-close="vendor-modal">✕</button>
+      </div>
+      <form id="vendor-form">
+        <div class="field"><label>Company / Vendor Name *</label><input type="text" id="vendor-name" required placeholder="e.g. Ali Raza Transport" /></div>
+        <div class="field-row">
+          <div class="field"><label>Service Type</label><input type="text" id="vendor-role" placeholder="Transport, Insurance..." /></div>
+          <div class="field"><label>Phone</label><input type="text" id="vendor-phone" placeholder="0300-..." /></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>Email</label><input type="email" id="vendor-email" /></div>
+          <div class="field"><label>Branch</label><select id="vendor-branch"></select></div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" data-close="vendor-modal">Cancel</button>
+          <button type="submit" class="btn btn-accent">Save Vendor</button>
         </div>
       </form>
     </div>

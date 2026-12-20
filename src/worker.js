@@ -268,7 +268,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.0.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.1.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -313,22 +313,48 @@ async function handleApi(request, env, path, segments) {
 
   if (path === '/auth/login' && method === 'POST') {
     const b = await request.json();
-    const email = String(b.email || '').trim().toLowerCase();
+    const identifier = String(b.email || b.username || '').trim().toLowerCase();
     const password = String(b.password || '');
+    if (!identifier || !password) return err('Enter your Email / ID and password.', 400);
+
+    // 1. Check Organization Admin (users table)
     const user = await env.DB.prepare(
       `SELECT u.id, u.company_id, u.name, u.email, u.role, u.password_hash, u.password_salt,
               c.name AS company_name, c.plan, c.item_limit, c.employee_limit, c.alert_email, c.reminder_days, c.escalation_days
-       FROM users u JOIN companies c ON c.id = u.company_id WHERE u.email = ?`
-    ).bind(email).first();
-    if (!user) return err('Invalid email or password.', 401);
-    const check = await hashPassword(password, user.password_salt);
-    if (check !== user.password_hash) return err('Invalid email or password.', 401);
+       FROM users u JOIN companies c ON c.id = u.company_id WHERE LOWER(u.email) = ? OR LOWER(u.name) = ?`
+    ).bind(identifier, identifier).first();
+    if (user) {
+      const check = await hashPassword(password, user.password_salt);
+      if (check === user.password_hash) {
+        const token = randomToken(24);
+        const expires = new Date(Date.now() + 30 * 86400000).toISOString();
+        await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, user.id, user.company_id, expires).run();
+        const { password_hash, password_salt, ...safeUser } = user;
+        return json({ ok: true, role_mode: 'admin', token, user: safeUser }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` });
+      }
+    }
 
-    const token = randomToken(24);
-    const expires = new Date(Date.now() + 30 * 86400000).toISOString();
-    await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, user.id, user.company_id, expires).run();
-    const { password_hash, password_salt, ...safeUser } = user;
-    return json({ ok: true, token, user: safeUser }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` });
+    // 2. Auto-check Staff / Vendor Portal (employees table)
+    const emp = await env.DB.prepare(
+      `SELECT e.*, c.name AS company_name FROM employees e JOIN companies c ON c.id = e.company_id
+       WHERE (LOWER(e.name) = ? OR LOWER(e.portal_username) = ? OR LOWER(e.email) = ?) AND e.portal_password = ? LIMIT 1`
+    ).bind(identifier, identifier, identifier, password).first();
+    if (emp) {
+      const sig = (await hashPassword(`${emp.id}:${emp.portal_password || ''}`, 'rp-portal-salt-v5')).slice(0, 24);
+      const token = `pt_${emp.id}.${sig}`;
+      const [itemsRes, holsRes] = await Promise.all([
+        env.DB.prepare(`SELECT id, title, category, entity_name, expiry_date, notice_date, grace_date, deadline_type, status FROM items WHERE company_id = ? AND employee_id = ? ORDER BY expiry_date ASC`).bind(emp.company_id, emp.id).all(),
+        env.DB.prepare(`SELECT id, title, start_date, end_date, notes FROM holidays WHERE company_id = ? ORDER BY start_date ASC`).bind(emp.company_id).all(),
+      ]);
+      return json({
+        ok: true, role_mode: 'portal', token,
+        profile: { id: emp.id, name: emp.name, type: emp.type, company_name: emp.company_name, portal_username: emp.portal_username || makePortalUsername(emp.name) },
+        items: itemsRes.results || [],
+        holidays: holsRes.results || [],
+      });
+    }
+
+    return err('Invalid Email / ID or password.', 401);
   }
 
   if (path === '/auth/logout' && method === 'POST') {

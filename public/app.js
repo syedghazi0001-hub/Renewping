@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '5.0.0';
+  const APP_VERSION = '5.1.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -1304,7 +1304,7 @@
     if (!e) return;
     const docs = STATE.items.filter((it) => Number(it.employee_id) === Number(e.id));
     const pUser = e.portal_username || String(e.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const loginUrl = `${window.location.origin}/?portal=1`;
+    const loginUrl = `${window.location.origin}/`;
     $('pm-title').textContent = `${e.name} (${e.type})`;
     $('pm-body').innerHTML = `
       <div class="card" style="padding:14px;margin-bottom:14px;background:var(--surface-2);">
@@ -1627,15 +1627,13 @@
   function wireEvents() {
     // Auth Tabs
     const setAuthTab = (tab) => {
-      ['login', 'signup', 'portal'].forEach((t) => {
-        $(`tab-${t}`).classList.toggle('active', t === tab);
-        const frm = t === 'portal' ? $('portal-login-form') : $(`${t}-form`);
-        frm?.classList.toggle('hidden', t !== tab);
+      ['login', 'signup'].forEach((t) => {
+        $(`tab-${t}`)?.classList.toggle('active', t === tab);
+        $(`${t}-form`)?.classList.toggle('hidden', t !== tab);
       });
     };
     $('tab-login').addEventListener('click', () => setAuthTab('login'));
     $('tab-signup').addEventListener('click', () => setAuthTab('signup'));
-    $('tab-portal').addEventListener('click', () => setAuthTab('portal'));
 
     // Portal login / logout / change password / submit renewal
     $('portal-login-form')?.addEventListener('submit', async (e) => {
@@ -1655,7 +1653,7 @@
       localStorage.removeItem('rp_v5_portal_token');
       $('portal-view').classList.add('hidden');
       showAuth();
-      setAuthTab('portal');
+      setAuthTab('login');
     });
     $('portal-pw-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1696,10 +1694,17 @@
             body: JSON.stringify({ email: $('login-email').value, password: $('login-password').value }),
           });
           STATE.mode = 'cloudflare-d1';
-          STATE.token = res.token;
-          localStorage.setItem('rp_v3_token', res.token);
-          await loadWorkspace();
-          toast('Signed in successfully');
+          if (res.role_mode === 'portal') {
+            STATE.portalToken = res.token;
+            localStorage.setItem('rp_v5_portal_token', res.token);
+            showPortalView(res);
+            toast('Signed into your Portal');
+          } else {
+            STATE.token = res.token;
+            localStorage.setItem('rp_v3_token', res.token);
+            await loadWorkspace();
+            toast('Signed in successfully');
+          }
         } catch (err) {
           toast(err.message);
         }
@@ -1977,7 +1982,7 @@
         const em = STATE.employees.find((x) => Number(x.id) === id);
         if (em) {
           const pUser = em.portal_username || String(em.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-          const txt = `Portal: ${window.location.origin}/?portal=1\nID: ${pUser}\nPassword: ${em.portal_password || '—'}`;
+          const txt = `Login: ${window.location.origin}/\nID: ${pUser}\nPassword: ${em.portal_password || '—'}`;
           navigator.clipboard?.writeText(txt);
           toast(`Copied login for ${em.name}!`);
         }
@@ -2546,7 +2551,7 @@
         } catch {}
       }
       showAuth();
-      $('tab-portal')?.click();
+      $('tab-login')?.click();
       return;
     }
 
@@ -2554,7 +2559,7 @@
       const h = await fetch('/api/health').then((r) => r.json());
       if (h.ok && h.mode === 'cloudflare-d1') {
         STATE.mode = 'cloudflare-d1';
-        $('backend-mode-pill').textContent = 'Connected: Cloudflare D1 (Live v3)';
+        $('backend-mode-pill').textContent = 'Connected: Cloudflare D1 (Live v5.1)';
         if (STATE.token) {
           try {
             await loadWorkspace();

@@ -88,12 +88,11 @@
       <h1 class="auth-title">Compliance, simplified.</h1>
       <p class="auth-sub">Track every employee, license, permit, contract, and renewal deadline from one workspace.</p>
       <div class="tabs">
-        <button type="button" class="tab-btn active" id="tab-login">Admin</button>
+        <button type="button" class="tab-btn active" id="tab-login">Sign In</button>
         <button type="button" class="tab-btn" id="tab-signup">Sign Up</button>
-        <button type="button" class="tab-btn" id="tab-portal">Portal</button>
       </div>
       <form id="login-form">
-        <div class="field"><label>Work Email</label><input type="email" id="login-email" required placeholder="you@company.com" /></div>
+        <div class="field"><label>Email / Name / Portal ID</label><input type="text" id="login-email" required placeholder="you@company.com or ali-raza-transport" /></div>
         <div class="field"><label>Password</label><input type="password" id="login-password" required placeholder="••••••••" /></div>
         <button type="submit" class="btn btn-primary" style="width:100%;">Sign In</button>
       </form>
@@ -104,12 +103,7 @@
         <div class="field"><label>Password (min 6 chars)</label><input type="password" id="signup-password" required minlength="6" placeholder="••••••••" /></div>
         <button type="submit" class="btn btn-accent" style="width:100%;">Create Free Workspace</button>
       </form>
-            <form id="portal-login-form" class="hidden">
-        <div class="field"><label>Your Name / Portal ID</label><input type="text" id="portal-username" required placeholder="e.g. Ali Raza Transport" /></div>
-        <div class="field"><label>Portal Password</label><input type="password" id="portal-password" required placeholder="e.g. RP-4829" /></div>
-        <button type="submit" class="btn btn-accent" style="width:100%;">Open My Portal</button>
-      </form>
-      <button type="button" id="demo-btn" class="btn btn-secondary" style="width:100%;margin-top:10px;">Explore Interactive Demo</button>
+            <button type="button" id="demo-btn" class="btn btn-secondary" style="width:100%;margin-top:10px;">Explore Interactive Demo</button>
       <div style="text-align:center;"><span id="backend-mode-pill" class="mode-pill">Checking backend...</span></div>
     </div>
   </div>

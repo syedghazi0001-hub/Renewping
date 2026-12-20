@@ -530,3 +530,92 @@ a { color: inherit; text-decoration: none; }
   animation: rpFadeUp 0.2s ease-out;
 }
 .update-banner .btn-sm { padding: 5px 12px; font-size: 12px; }
+
+
+/* Paywall Modal */
+.pw-reason {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 14px;
+}
+.pw-price-box {
+  background: linear-gradient(135deg, #ecfdf5 0%, #f0f9ff 100%);
+  border: 1px solid #a7f3d0;
+  border-radius: 14px;
+  padding: 18px 16px;
+  text-align: center;
+  margin-bottom: 16px;
+}
+.pw-price-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+}
+.pw-amount {
+  font-size: 36px;
+  font-weight: 800;
+  color: #064e3b;
+  letter-spacing: -0.02em;
+}
+.pw-per {
+  font-size: 15px;
+  color: #047857;
+  font-weight: 600;
+}
+.pw-local-hint {
+  font-size: 13px;
+  color: #334155;
+  margin-top: 6px;
+  font-weight: 500;
+}
+.pw-methods {
+  font-size: 11px;
+  color: #64748b;
+  margin-top: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.pw-features {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.pw-features li {
+  font-size: 14px;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.pw-features li::before {
+  content: '✓';
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #dcfce7;
+  color: #15803d;
+  font-weight: 700;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.pw-note {
+  background: #f1f5f9;
+  color: #475569;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  margin-top: 8px;
+}

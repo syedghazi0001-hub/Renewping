@@ -437,13 +437,106 @@ function escapeIcs(s) {
   return String(s || '').replace(/[\r\n]+/g, ' ').replace(/([,;\\])/g, '\\$1');
 }
 
+
+async function verifyPaddleSignature(rawBody, sigHeader, secret) {
+  if (!sigHeader || !secret) return false;
+  const parts = Object.fromEntries(sigHeader.split(';').map(p => {
+    const idx = p.indexOf('=');
+    return idx > 0 ? [p.slice(0, idx).trim(), p.slice(idx + 1).trim()] : ['', ''];
+  }));
+  const ts = parts.ts;
+  const h1 = parts.h1;
+  if (!ts || !h1) return false;
+  const signedPayload = `${ts}:${rawBody}`;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signedPayload));
+  const expected = Array.from(new Uint8Array(sigBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+  return safeEqual(expected, h1.toLowerCase());
+}
+
 async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.6.1' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.7.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
+
+  // ── BILLING CONFIG & PADDLE WEBHOOK ──
+  if (path === '/billing/config' && method === 'GET') {
+    const clientToken = (env.PADDLE_CLIENT_TOKEN || '').trim();
+    const priceId = (env.PADDLE_PRICE_ID || '').trim();
+    const paddleEnv = (env.PADDLE_ENV || (clientToken.startsWith('live_') ? 'production' : 'sandbox')).trim();
+    return json({
+      ok: true,
+      enabled: Boolean(clientToken && priceId),
+      env: paddleEnv === 'production' ? 'production' : 'sandbox',
+      clientToken,
+      priceId,
+      priceUsd: 22,
+      priceLabel: '$22/mo',
+      freeDocLimit: 5,
+      freeStaffLimit: 1
+    });
+  }
+
+  if (path === '/webhooks/paddle' && method === 'POST') {
+    const rawBody = await request.text();
+    const secret = (env.PADDLE_WEBHOOK_SECRET || '').trim();
+    if (!secret) {
+      return err('Paddle webhook secret not configured.', 503);
+    }
+    const sigHeader = request.headers.get('Paddle-Signature') || '';
+    const valid = await verifyPaddleSignature(rawBody, sigHeader, secret);
+    if (!valid) {
+      return err('Invalid Paddle webhook signature.', 401);
+    }
+    let evt;
+    try { evt = JSON.parse(rawBody); } catch { return err('Invalid JSON.', 400); }
+    const eventType = String(evt?.event_type || '');
+    const data = evt?.data || {};
+    const customData = data?.custom_data || {};
+    let companyId = Number(customData.company_id || 0) || null;
+    const customerEmail = String(customData.user_email || data?.customer?.email || '').trim().toLowerCase();
+
+    if (!companyId && customerEmail) {
+      const comp = await env.DB.prepare(
+        'SELECT id FROM companies WHERE LOWER(alert_email) = ? LIMIT 1'
+      ).bind(customerEmail).first();
+      if (comp) companyId = comp.id;
+      else {
+        const usr = await env.DB.prepare(
+          'SELECT company_id FROM users WHERE LOWER(email) = ? LIMIT 1'
+        ).bind(customerEmail).first();
+        if (usr) companyId = usr.company_id;
+      }
+    }
+
+    if (companyId) {
+      const status = String(data?.status || '').toLowerCase();
+      if (
+        eventType === 'transaction.completed' ||
+        eventType === 'subscription.activated' ||
+        (eventType === 'subscription.updated' && (status === 'active' || status === 'trialing'))
+      ) {
+        await env.DB.prepare(
+          "UPDATE companies SET plan = 'pro', item_limit = 9999, employee_limit = 999 WHERE id = ?"
+        ).bind(companyId).run();
+      } else if (eventType === 'subscription.canceled') {
+        await env.DB.prepare(
+          "UPDATE companies SET plan = 'free', item_limit = 5, employee_limit = 1 WHERE id = ?"
+        ).bind(companyId).run();
+      }
+    }
+    return json({ ok: true, received: eventType });
+  }
+
 
   // ── AUTH ──
   if (path === '/auth/signup' && method === 'POST') {
@@ -480,7 +573,7 @@ async function handleApi(request, env, path, segments) {
     }
 
     const comp = await env.DB.prepare(
-      `INSERT INTO companies (name, plan, item_limit, employee_limit, alert_email) VALUES (?, 'free', 15, 1, ?)`
+      `INSERT INTO companies (name, plan, item_limit, employee_limit, alert_email) VALUES (?, 'free', 5, 1, ?)`
     ).bind(companyName, email).run();
     const companyId = comp.meta.last_row_id;
     const u = await env.DB.prepare(
@@ -494,7 +587,7 @@ async function handleApi(request, env, path, segments) {
     clearLoginFails(ip);
     return json({
       ok: true, role_mode: 'admin',
-      user: { id: userId, company_id: companyId, name, email, role: 'admin', company_name: companyName, plan: 'free', item_limit: 15, employee_limit: 1, alert_email: email, reminder_days: '30,7,2,1', escalation_days: 7 }
+      user: { id: userId, company_id: companyId, name, email, role: 'admin', company_name: companyName, plan: 'free', item_limit: 5, employee_limit: 1, alert_email: email, reminder_days: '30,7,2,1', escalation_days: 7 }
     }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` });
   }
 
@@ -598,7 +691,7 @@ async function handleApi(request, env, path, segments) {
       const dup = await env.DB.prepare(`SELECT id FROM users WHERE email = ?`).bind(payload.email).first();
       if (dup) return err('Account already exists. Please sign in.', 409);
       const comp = await env.DB.prepare(
-        `INSERT INTO companies (name, plan, item_limit, employee_limit, alert_email) VALUES (?, 'free', 15, 1, ?)`
+        `INSERT INTO companies (name, plan, item_limit, employee_limit, alert_email) VALUES (?, 'free', 5, 1, ?)`
       ).bind(payload.companyName, payload.email).run();
       const companyId = comp.meta.last_row_id;
       const u = await env.DB.prepare(
@@ -613,7 +706,7 @@ async function handleApi(request, env, path, segments) {
       h.append('Set-Cookie', devCookie);
       return new Response(JSON.stringify({
         ok: true, role_mode: 'admin',
-        user: { id: userId, company_id: companyId, name: payload.name, email: payload.email, role: 'admin', company_name: payload.companyName, plan: 'free', item_limit: 15, employee_limit: 1, alert_email: payload.email, reminder_days: '30,7,2,1', escalation_days: 7 }
+        user: { id: userId, company_id: companyId, name: payload.name, email: payload.email, role: 'admin', company_name: payload.companyName, plan: 'free', item_limit: 5, employee_limit: 1, alert_email: payload.email, reminder_days: '30,7,2,1', escalation_days: 7 }
       }), { status: 200, headers: h });
     }
 
@@ -947,7 +1040,7 @@ async function handleApi(request, env, path, segments) {
   if (path === '/employees' && method === 'POST') {
     const cntRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM employees WHERE company_id = ?`).bind(auth.company_id).first();
     if ((cntRow?.cnt || 0) >= auth.employee_limit) {
-      return err(`Plan limit: ${auth.employee_limit} employee(s) on ${auth.plan.toUpperCase()} plan. Upgrade for 15 or unlimited.`, 402);
+      return err(`Free plan limit: ${auth.employee_limit} staff/vendor slot. Upgrade to Pro for unlimited.`, 402);
     }
     const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const name = String(b.name || '').trim();
@@ -1055,7 +1148,7 @@ async function handleApi(request, env, path, segments) {
   // Items Create
   if (path === '/items' && method === 'POST') {
     const cntRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM items WHERE company_id = ?`).bind(auth.company_id).first();
-    if ((cntRow?.cnt || 0) >= auth.item_limit) return err(`Item limit reached (${auth.item_limit}). Upgrade plan.`, 402);
+    if ((cntRow?.cnt || 0) >= auth.item_limit) return err(`Free plan limit reached (${auth.item_limit} documents). Upgrade to Pro for unlimited.`, 402);
 
     const b = await readJson(request); if (!b) return err('Invalid JSON body.', 400);
     const title = String(b.title || '').trim();

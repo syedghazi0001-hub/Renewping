@@ -17,3 +17,9 @@ crons = ["0 4,12,20 * * *"]
 
 [vars]
 FROM_EMAIL = "RenewPing <syed.m.ghazi.j@gmail.com>"
+
+# Optional Paddle Billing vars (set live values in Cloudflare Dashboard > Variables & Secrets)
+# PADDLE_ENV = "sandbox" # or "production"
+# PADDLE_CLIENT_TOKEN = "test_..." # public client-side token (safe)
+# PADDLE_PRICE_ID = "pri_..." # recurring monthly price ID ($22/mo)
+# Secret (encrypt in Cloudflare Dashboard): PADDLE_WEBHOOK_SECRET

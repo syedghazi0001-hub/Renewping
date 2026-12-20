@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.6.1';
+  const APP_VERSION = '6.7.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -205,7 +205,7 @@
         company_id: 1,
         company_name: 'Ghazi Logistics (Demo)',
         plan: 'free',
-        item_limit: 15,
+        item_limit: 5,
         employee_limit: 1,
         alert_email: 'alerts@ghazilogistics.local',
         reminder_days: '30,7,2,1',
@@ -1025,7 +1025,10 @@
   function renderAll() {
     if (!STATE.user) return;
     $('topbar-company').textContent = STATE.user.company_name || 'RenewPing';
-    $('sb-plan-info').textContent = `${String(STATE.user.plan || 'free').toUpperCase()} · ${STATE.employees.length}/${STATE.user.employee_limit || 1} Staff`;
+    const isProSb = String(STATE.user.plan || 'free').toLowerCase() === 'pro';
+    $('sb-plan-info').textContent = isProSb ? `PRO · ${STATE.items.length} Docs · Unlimited` : `FREE · ${STATE.items.length}/${STATE.user.item_limit || 5} Docs · ${STATE.employees.length}/${STATE.user.employee_limit || 1} Slot`;
+    if ($('sb-upgrade-btn')) $('sb-upgrade-btn').classList.toggle('hidden', isProSb);
+    if ($('settings-upgrade-btn')) $('settings-upgrade-btn').classList.toggle('hidden', isProSb);
     $('print-title').textContent = `${STATE.user.company_name} — Compliance Audit Report`;
     $('print-date').textContent = `Generated ${new Date().toLocaleDateString()}`;
 
@@ -1627,10 +1630,11 @@
     $('set-email').value = STATE.user.alert_email || '';
     $('set-days').value = STATE.user.reminder_days || '30,7,2,1';
     $('set-escalation').value = STATE.user.escalation_days || 7;
-    const limit = STATE.user.item_limit || 15;
+    const limit = STATE.user.item_limit || 5;
     const used = STATE.items.length;
     const pct = Math.min(100, Math.round((used / limit) * 100));
-    $('usage-text').textContent = `${String(STATE.user.plan || 'free').toUpperCase()} Plan · ${STATE.user.employee_limit || 1} Employee · ${limit} Items`;
+    const isProSet = String(STATE.user.plan || 'free').toLowerCase() === 'pro';
+    $('usage-text').textContent = isProSet ? 'PRO Plan · Unlimited Docs & Staff/Vendors' : `Free Plan · ${STATE.user.employee_limit || 1} Staff/Vendor · ${limit} Docs`;
     $('usage-fill').style.width = `${pct}%`;
     $('usage-count').textContent = `${used} / ${limit} items used`;
   }
@@ -2475,7 +2479,7 @@
               if (idx >= 0) STATE.items[idx] = { ...STATE.items[idx], ...payload, custom_fields_json: JSON.stringify(payload.custom_fields || []) };
               addDemoAudit('ITEM_UPDATED', payload.title);
             } else {
-              if (STATE.items.length >= STATE.user.item_limit) throw new Error(`Demo limit (${STATE.user.item_limit} items) reached.`);
+              if (STATE.items.length >= STATE.user.item_limit) { openPaywallModal(`Free plan limit reached (${STATE.user.item_limit} documents). Upgrade to Pro for unlimited.`); return; }
               STATE.items.push({ id: Date.now(), checklist_json: '[]', custom_fields_json: JSON.stringify(payload.custom_fields || []), ...payload });
               addDemoAudit('ITEM_CREATED', payload.title);
             }
@@ -2605,7 +2609,8 @@
       try {
         if (STATE.mode === 'demo') {
           if (STATE.employees.length >= (STATE.user.employee_limit || 1)) {
-            throw new Error(`Free plan limit: ${STATE.user.employee_limit} slot. Upgrade to Starter ($12-$15/mo) for 15.`);
+            openPaywallModal(`Free plan includes ${STATE.user.employee_limit || 1} staff/vendor slot. Upgrade to Pro for unlimited.`);
+            return;
           }
           STATE.employees.push({ id: Date.now(), ...payload });
           addDemoAudit('STAFF_ADDED', payload.name);
@@ -2633,7 +2638,8 @@
       try {
         if (STATE.mode === 'demo') {
           if (STATE.employees.length >= (STATE.user.employee_limit || 1)) {
-            throw new Error(`Free plan limit: ${STATE.user.employee_limit} slot. Upgrade to Starter ($12-$15/mo) for 15.`);
+            openPaywallModal(`Free plan includes ${STATE.user.employee_limit || 1} staff/vendor slot. Upgrade to Pro for unlimited.`);
+            return;
           }
           STATE.employees.push({ id: Date.now(), ...payload });
           addDemoAudit('VENDOR_ADDED', payload.name);
@@ -3068,5 +3074,124 @@
     renderComingSoon();
     toast(votes[key] ? 'Vote saved!' : 'Vote removed.');
   });
+
+
+  // ── PAYWALL & PADDLE CHECKOUT ──
+  let BILLING_CFG = null;
+  let PADDLE_READY = false;
+
+  async function fetchBillingConfig() {
+    if (BILLING_CFG) return BILLING_CFG;
+    try {
+      const res = await fetch('/api/billing/config');
+      BILLING_CFG = await res.json();
+    } catch {
+      BILLING_CFG = { ok: false, enabled: false, priceUsd: 22, priceLabel: '$22/mo' };
+    }
+    return BILLING_CFG;
+  }
+
+  function getLocalizedPriceHint() {
+    const tz = (Intl.DateTimeFormat().resolvedOptions().timeZone || '').toLowerCase();
+    const lang = (navigator.language || '').toLowerCase();
+    if (tz.includes('karachi') || lang.endsWith('-pk')) return '~PKR 6,100 / month (billed as $22 USD) · Cancel anytime';
+    if (tz.includes('kolkata') || tz.includes('calcutta') || lang.endsWith('-in')) return '~INR 1,850 / month (auto-converted at checkout) · Cancel anytime';
+    if (tz.includes('london') || lang.endsWith('-gb')) return 'GBP auto-converted at checkout (~£17.50) · Cancel anytime';
+    if (tz.includes('europe/') || lang.startsWith('de') || lang.startsWith('fr') || lang.startsWith('es')) return 'EUR auto-converted at checkout (~€20.50) · Cancel anytime';
+    return 'Global USD billing ($22/mo) · Local currency auto-detected at checkout';
+  }
+
+  async function loadPaddleScript() {
+    if (window.Paddle) return true;
+    return new Promise((resolve) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.paddle.com/paddle/v2/paddle.js';
+      s.async = true;
+      s.onload = () => resolve(true);
+      s.onerror = () => resolve(false);
+      document.head.appendChild(s);
+    });
+  }
+
+  async function openPaywallModal(reasonText) {
+    const modal = $('paywall-modal');
+    if (!modal) return;
+    const reasonEl = $('pw-reason');
+    if (reasonEl) {
+      if (reasonText) { reasonEl.textContent = reasonText; reasonEl.classList.remove('hidden'); }
+      else reasonEl.classList.add('hidden');
+    }
+    if ($('pw-local-hint')) $('pw-local-hint').textContent = getLocalizedPriceHint();
+    const noteEl = $('pw-config-note');
+    if (noteEl) noteEl.classList.add('hidden');
+    modal.classList.remove('hidden');
+    await fetchBillingConfig();
+  }
+
+  async function startPaddleCheckout() {
+    const btn = $('pw-checkout-btn');
+    const noteEl = $('pw-config-note');
+    if (btn) btn.classList.add('btn-loading');
+    try {
+      const cfg = await fetchBillingConfig();
+      if (!cfg?.enabled) {
+        if (noteEl) {
+          noteEl.textContent = 'Paddle checkout is ready to activate: add PADDLE_CLIENT_TOKEN and PADDLE_PRICE_ID in Cloudflare Workers → Settings → Variables & Secrets.';
+          noteEl.classList.remove('hidden');
+        }
+        return;
+      }
+      const loaded = await loadPaddleScript();
+      if (!loaded || !window.Paddle) {
+        throw new Error('Could not load checkout. Check internet connection or ad blocker.');
+      }
+      if (!PADDLE_READY) {
+        if (cfg.env === 'sandbox') window.Paddle.Environment.set('sandbox');
+        window.Paddle.Initialize({
+          token: cfg.clientToken,
+          eventCallback: (evt) => {
+            if (evt?.name === 'checkout.completed') {
+              $('paywall-modal')?.classList.add('hidden');
+              toast('Payment received! Unlocking Pro plan...');
+              let tries = 0;
+              const poll = setInterval(async () => {
+                tries++;
+                try {
+                  await loadWorkspace();
+                  if (String(STATE.user?.plan || '').toLowerCase() === 'pro' || tries >= 8) {
+                    clearInterval(poll);
+                    if (String(STATE.user?.plan || '').toLowerCase() === 'pro') {
+                      toast('RenewPing Pro is now active!');
+                    }
+                  }
+                } catch {}
+              }, 2000);
+            }
+          }
+        });
+        PADDLE_READY = true;
+      }
+      window.Paddle.Checkout.open({
+        items: [{ priceId: cfg.priceId, quantity: 1 }],
+        customer: STATE.user?.email ? { email: STATE.user.email } : undefined,
+        customData: {
+          company_id: String(STATE.user?.company_id || ''),
+          user_email: String(STATE.user?.email || '')
+        },
+        settings: {
+          displayMode: 'overlay',
+          theme: 'light'
+        }
+      });
+    } catch (err) {
+      if (noteEl) { noteEl.textContent = err.message || 'Unable to open checkout.'; noteEl.classList.remove('hidden'); }
+    } finally {
+      if (btn) btn.classList.remove('btn-loading');
+    }
+  }
+
+  $('sb-upgrade-btn')?.addEventListener('click', () => openPaywallModal(''));
+  $('settings-upgrade-btn')?.addEventListener('click', () => openPaywallModal(''));
+  $('pw-checkout-btn')?.addEventListener('click', startPaddleCheckout);
 
 })();

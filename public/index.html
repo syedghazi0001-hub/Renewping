@@ -207,7 +207,8 @@
       </nav>
 
       <div class="sb-foot">
-        <div class="sb-foot-text" id="sb-plan-info">Free Plan · 1 Employee</div>
+        <div class="sb-foot-text" id="sb-plan-info">Free · 0/5 Docs · 0/1 Slot</div>
+        <button type="button" class="btn btn-accent btn-sm" id="sb-upgrade-btn" style="width:100%;margin-top:8px;">Upgrade to Pro · $22/mo</button>
         <button class="sb-item" id="logout-btn" style="margin-top:6px;padding:7px 8px;color:#fca5a5;">
           <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4m7 14l5-5-5-5m5 5H9"/></svg>
           <span class="sb-label">Logout</span>
@@ -575,9 +576,10 @@
           </div>
           <div class="card">
             <h3>Plan & App</h3>
-            <p class="card-sub" id="usage-text">Free Plan · 1 Employee · 15 Items</p>
+            <p class="card-sub" id="usage-text">Free Plan · 1 Staff/Vendor · 5 Docs</p>
             <div class="progress"><div class="progress-fill" id="usage-fill" style="width:0%"></div></div>
-            <p style="font-size:12px;color:var(--muted);margin-bottom:14px;" id="usage-count">0 / 15 items used</p>
+            <p style="font-size:12px;color:var(--muted);margin-bottom:14px;" id="usage-count">0 / 5 docs used</p>
+            <button type="button" class="btn btn-primary" id="settings-upgrade-btn" style="width:100%;margin-bottom:8px;">Upgrade to Pro — $22/mo</button>
             <button type="button" class="btn btn-accent" id="push-btn" style="width:100%;margin-bottom:8px;">Enable Push Notifications</button>
             <button type="button" class="btn btn-secondary" id="install-pwa-btn" style="width:100%;">Install Desktop / Mobile App</button>
           </div>
@@ -832,6 +834,38 @@
         <button class="btn-icon" data-close="legal-modal">✕</button>
       </div>
       <div id="legal-body" style="font-size:13px;line-height:1.65;color:#334155;"></div>
+    </div>
+  </div>
+
+
+  <div id="paywall-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-head">
+        <div class="modal-title" id="pw-title">Upgrade to RenewPing Pro</div>
+        <button type="button" class="btn-icon" data-close="paywall-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="pw-reason hidden" id="pw-reason"></div>
+        <div class="pw-price-box">
+          <div class="pw-price-row">
+            <span class="pw-amount">$22</span>
+            <span class="pw-per">/ month</span>
+          </div>
+          <div class="pw-local-hint" id="pw-local-hint">Global USD billing · Cancel anytime</div>
+          <div class="pw-methods">Card · Apple Pay · Google Pay · PayPal</div>
+        </div>
+        <ul class="pw-features">
+          <li>Unlimited documents, licenses &amp; certificates</li>
+          <li>Unlimited staff &amp; vendor self-service portals</li>
+          <li>Smart OCR scanning &amp; bulk CSV import</li>
+          <li>Automated expiry alerts &amp; instant Pro unlock</li>
+        </ul>
+        <div class="pw-note hidden" id="pw-config-note"></div>
+      </div>
+      <div class="modal-foot" style="flex-direction:column;gap:8px;">
+        <button type="button" class="btn btn-primary" id="pw-checkout-btn" style="width:100%;padding:12px 16px;font-size:15px;">Upgrade Now — $22/mo</button>
+        <button type="button" class="btn btn-secondary" data-close="paywall-modal" style="width:100%;">Maybe Later</button>
+      </div>
     </div>
   </div>
 

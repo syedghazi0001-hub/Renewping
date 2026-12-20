@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.1.0';
+  const APP_VERSION = '6.2.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -1911,7 +1911,7 @@
     $('login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = e.target.querySelector('button[type="submit"]');
-      await withLoading(btn, 'Sending code...', async () => {
+      await withLoading(btn, 'Signing in...', async () => {
         try {
           const res = await api('/auth/login', {
             method: 'POST',
@@ -1941,7 +1941,7 @@
     $('signup-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = e.target.querySelector('button[type="submit"]');
-      await withLoading(btn, 'Sending code...', async () => {
+      await withLoading(btn, 'Signing in...', async () => {
         try {
           const res = await api('/auth/signup', {
             method: 'POST',

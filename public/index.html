@@ -173,7 +173,10 @@
       <div id="notif-drawer" class="drawer hidden">
         <div class="drawer-head">
           <span>Alerts</span>
-          <button class="btn btn-sm" id="mark-read-btn" style="color:var(--accent);">Mark read</button>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-sm" id="mark-read-btn" style="color:var(--accent);padding:4px 8px;">Mark read</button>
+            <button class="btn btn-sm" id="clear-notifs-btn" style="color:var(--red);padding:4px 8px;">Clear All</button>
+          </div>
         </div>
         <div id="notif-list" class="drawer-list"></div>
       </div>
@@ -385,7 +388,7 @@
               <div class="field"><label>Organization Name</label><input type="text" id="set-company" required /></div>
               <div class="field"><label>Manager Escalation Email</label><input type="email" id="set-email" placeholder="alerts@company.com" /></div>
               <div class="field-row">
-                <div class="field"><label>Reminder Days</label><input type="text" id="set-days" value="60,30,7,1" /></div>
+                <div class="field"><label>Reminder Days</label><input type="text" id="set-days" value="30,7,2,1" /></div>
                 <div class="field"><label>Escalation Threshold (days)</label><input type="number" id="set-escalation" value="7" min="1" max="60" /></div>
               </div>
               <button type="submit" class="btn btn-primary">Save Settings</button>
@@ -546,7 +549,10 @@
       <p style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">
         Columns: <code>title,category,expiry_date,entity_name,renewal_cost,branch_name,staff_name,notice_date,grace_date,deadline_type,owner_email,notes</code> (expiry <code>YYYY-MM-DD</code>). Missing categories, branches &amp; staff auto-create.
       </p>
-      <input type="file" id="csv-import-file" accept=".csv" style="margin-bottom:12px;" />
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
+        <button type="button" class="btn btn-secondary btn-sm" id="csv-sample-btn">Download Sample CSV</button>
+        <input type="file" id="csv-import-file" accept=".csv" />
+      </div>
       <div id="csv-preview" style="font-size:12.5px;color:var(--muted);margin-bottom:12px;"></div>
       <div class="modal-foot">
         <button type="button" class="btn btn-secondary" data-close="csv-modal">Cancel</button>

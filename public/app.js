@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '4.0.0';
+  const APP_VERSION = '4.1.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -188,7 +188,7 @@
         item_limit: 15,
         employee_limit: 1,
         alert_email: 'alerts@ghazilogistics.local',
-        reminder_days: '60,30,7,1',
+        reminder_days: '30,7,2,1',
         escalation_days: 7,
       },
       categories: [
@@ -211,7 +211,7 @@
           id: 1, title: 'Heavy Vehicle Safety Permit', category: 'Permit', branch_name: 'Lahore Depot',
           entity_name: 'Truck #12', employee_id: 1, owner_email: 'ali@ghazi.local',
           notice_date: todayIso(-20), expiry_date: todayIso(-3), grace_date: todayIso(7),
-          deadline_type: 'hard', renewal_cost: 240, reminder_days: '60,30,7,1',
+          deadline_type: 'hard', renewal_cost: 240, reminder_days: '30,7,2,1',
           checklist_json: JSON.stringify([{ text: 'Inspection certificate', done: true }, { text: 'Pay govt challan', done: false }]),
           notes: 'Annual roadworthiness permit.',
         },
@@ -219,7 +219,7 @@
           id: 2, title: 'Commercial Fleet Insurance', category: 'Insurance', branch_name: 'Head Office',
           entity_name: 'All 4 Trucks', employee_id: 1, owner_email: 'alerts@ghazi.local',
           notice_date: todayIso(0), expiry_date: todayIso(14), grace_date: todayIso(29),
-          deadline_type: 'hard', renewal_cost: 1250, reminder_days: '60,30,7,1',
+          deadline_type: 'hard', renewal_cost: 1250, reminder_days: '30,7,2,1',
           checklist_json: JSON.stringify([{ text: 'Compare 3 quotes', done: true }, { text: 'Sign policy renewal', done: false }]),
           notes: 'Policy #INS-2026-884.',
         },
@@ -227,14 +227,14 @@
           id: 3, title: 'Company Domain & SSL', category: 'Domain / SSL', branch_name: 'Head Office',
           entity_name: 'ghazilogistics.com', employee_id: null, owner_email: 'it@ghazi.local',
           notice_date: todayIso(15), expiry_date: todayIso(42), grace_date: todayIso(72),
-          deadline_type: 'soft', renewal_cost: 35, reminder_days: '60,30,7,1',
+          deadline_type: 'soft', renewal_cost: 35, reminder_days: '30,7,2,1',
           checklist_json: '[]', notes: 'Auto-renew check card.',
         },
         {
           id: 4, title: 'Warehouse Fire Safety NOC', category: 'Certification', branch_name: 'Lahore Depot',
           entity_name: 'Warehouse B', employee_id: null, owner_email: 'ops@ghazi.local',
           notice_date: todayIso(45), expiry_date: todayIso(80), grace_date: null,
-          deadline_type: 'hard', renewal_cost: 180, reminder_days: '60,30,7,1',
+          deadline_type: 'hard', renewal_cost: 180, reminder_days: '30,7,2,1',
           checklist_json: '[]', notes: 'Civil defense inspection.',
         },
       ],
@@ -532,10 +532,33 @@
     return 'Employee';
   }
 
-  function fireBrowserPush(title, body) {
+  function playAlertTone(isUrgent = false) {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const notes = isUrgent ? [587.33, 440, 587.33] : [523.25, 659.25];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.001, ctx.currentTime + i * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + i * 0.14 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.14 + 0.13);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + i * 0.14);
+        osc.stop(ctx.currentTime + i * 0.14 + 0.14);
+      });
+    } catch {}
+  }
+
+  function fireBrowserPush(title, body, isUrgent = false) {
+    playAlertTone(isUrgent);
     try {
       if ('Notification' in window && Notification.permission === 'granted') {
-        new Notification(title, { body });
+        new Notification(title, { body, icon: '/icon-192.png', silent: false });
       }
     } catch {}
   }
@@ -1294,10 +1317,13 @@
     list.innerHTML = STATE.notifications
       .map(
         (n) => `
-        <div class="notif-item ${n.is_read ? '' : 'unread'}">
-          <div style="font-weight:600;">${esc(n.title)}</div>
-          <div style="color:var(--muted);margin-top:2px;">${esc(n.message)}</div>
-          <small>${esc(String(n.created_at || '').slice(0, 16).replace('T', ' '))}</small>
+        <div class="notif-item ${n.is_read ? '' : 'unread'}" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div style="min-width:0;">
+            <div style="font-weight:600;">${esc(n.title)}</div>
+            <div style="color:var(--muted);margin-top:2px;">${esc(n.message)}</div>
+            <small>${esc(String(n.created_at || '').slice(0, 16).replace('T', ' '))}</small>
+          </div>
+          <button type="button" class="btn btn-sm" style="color:var(--red);padding:2px 6px;flex-shrink:0;" data-action="del-notif" data-id="${n.id}" title="Delete alert">×</button>
         </div>`
       )
       .join('');
@@ -1306,7 +1332,7 @@
   function renderSettings() {
     $('set-company').value = STATE.user.company_name || '';
     $('set-email').value = STATE.user.alert_email || '';
-    $('set-days').value = STATE.user.reminder_days || '60,30,7,1';
+    $('set-days').value = STATE.user.reminder_days || '30,7,2,1';
     $('set-escalation').value = STATE.user.escalation_days || 7;
     const limit = STATE.user.item_limit || 15;
     const used = STATE.items.length;
@@ -1608,7 +1634,29 @@
     // Topbar actions
     $('add-item-btn').addEventListener('click', () => openItemModal(null));
     $('add-cf-btn')?.addEventListener('click', () => addCustomFieldRow('', ''));
-    $('bell-btn').addEventListener('click', () => $('notif-drawer').classList.toggle('hidden'));
+    $('bell-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      $('notif-drawer').classList.toggle('hidden');
+    });
+    document.addEventListener('click', (e) => {
+      const drawer = $('notif-drawer');
+      if (!drawer || drawer.classList.contains('hidden')) return;
+      if (!drawer.contains(e.target) && !e.target.closest('#bell-btn')) {
+        drawer.classList.add('hidden');
+      }
+    });
+    $('clear-notifs-btn')?.addEventListener('click', async () => {
+      if (!STATE.notifications.length) return;
+      if (STATE.mode === 'demo') {
+        STATE.notifications = [];
+        saveDemoState();
+      } else {
+        await api('/notifications/clear-all', { method: 'DELETE' });
+        STATE.notifications = [];
+      }
+      renderNotifications();
+      toast('All notifications cleared');
+    });
     $('mark-read-btn').addEventListener('click', async () => {
       if (STATE.mode === 'demo') {
         STATE.notifications.forEach((n) => (n.is_read = 1));
@@ -1763,6 +1811,18 @@
           toast('Category removed');
         } catch (err) { toast(err.message); }
       }
+      if (action === 'del-notif') {
+        try {
+          if (STATE.mode === 'demo') {
+            STATE.notifications = STATE.notifications.filter((n) => Number(n.id) !== id);
+            saveDemoState();
+          } else {
+            await api(`/notifications/${id}`, { method: 'DELETE' });
+            STATE.notifications = STATE.notifications.filter((n) => Number(n.id) !== id);
+          }
+          renderNotifications();
+        } catch (err) { toast(err.message); }
+      }
       if (action === 'del-branch') {
         try {
           if (STATE.mode === 'demo') STATE.branches = STATE.branches.filter((x) => Number(x.id) !== id);
@@ -1902,7 +1962,7 @@
           closeModal('item-modal');
           await refreshWorkspace();
           if (savedAlert) {
-            fireBrowserPush(savedAlert.title, savedAlert.message);
+            fireBrowserPush(savedAlert.title, savedAlert.message, savedAlert.type === 'expired');
             toast(`ALERT: ${savedAlert.title}${holderMsg}`, 5000);
           } else {
             toast(`${id ? 'Document updated' : 'Document added'}${holderMsg}`, 4000);
@@ -2060,6 +2120,18 @@
     });
 
     // Bulk CSV Import
+    $('csv-sample-btn')?.addEventListener('click', () => {
+      const sample = [
+        'title,category,expiry_date,entity_name,renewal_cost,branch_name,staff_name,vendor_name,notice_date,grace_date,deadline_type,owner_email,notes',
+        'Heavy Vehicle Safety Permit,Permit,2027-02-18,Truck #12,380,Head Office,,Ali Raza Transport,2026-12-01,2027-02-28,hard,ops@company.com,Annual route permit'
+      ].join('\n');
+      const blob = new Blob([sample], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'renewping-sample-template.csv';
+      a.click();
+      toast('Sample CSV downloaded — share with AI or fill in Excel!');
+    });
     $('bulk-btn').addEventListener('click', () => {
       STATE.csvRows = [];
       $('csv-import-file').value = '';
@@ -2103,7 +2175,31 @@
       if (newCats.size) autoNotes.push(`+${newCats.size} new category`);
       if (newBrs.size) autoNotes.push(`+${newBrs.size} new branch`);
       if (newEmps.size) autoNotes.push(`+${newEmps.size} new staff`);
-      $('csv-preview').innerHTML = `<strong>${valid.length} valid row(s)</strong>${bad ? `, ${bad} invalid skipped` : ''}${autoNotes.length ? `<div style="margin-top:4px;color:var(--accent);font-weight:600;">Auto-create: ${autoNotes.join(' · ')}</div>` : ''}`;
+      // Fuzzy duplicate & contradiction check
+      const dupDocs = [];
+      const fuzzyMatches = [];
+      const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      valid.forEach((r) => {
+        const isDup = STATE.items.some(
+          (it) => norm(it.title) === norm(r.title) && norm(it.entity_name) === norm(r.entity_name) && it.expiry_date === r.expiry_date
+        );
+        if (isDup) dupDocs.push(r.title);
+        const sn = (r.staff_name || r.employee_name || r.vendor_name || r.owner_name || '').trim();
+        if (sn && !exEmps.has(sn.toLowerCase())) {
+          const ns = norm(sn);
+          const similar = STATE.employees.find((em) => {
+            const ne = norm(em.name);
+            return ne && ns && (ne.includes(ns) || ns.includes(ne) || (ns.length >= 4 && ne.slice(0, 4) === ns.slice(0, 4)));
+          });
+          if (similar) fuzzyMatches.push(`"${sn}" looks similar to "${similar.name}"`);
+        }
+      });
+      const warnParts = [];
+      if (dupDocs.length) warnParts.push(`Duplicate doc(s) skipped on import: ${dupDocs.slice(0, 3).join(', ')}`);
+      if (fuzzyMatches.length) warnParts.push(`Check similar name(s): ${fuzzyMatches.slice(0, 2).join('; ')}`);
+      $('csv-preview').innerHTML = `<strong>${valid.length} valid row(s)</strong>${bad ? `, ${bad} invalid skipped` : ''}`
+        + (autoNotes.length ? `<div style="margin-top:4px;color:var(--accent);font-weight:600;">Auto-create: ${autoNotes.join(' · ')}</div>` : '')
+        + (warnParts.length ? `<div style="margin-top:6px;padding:7px 9px;border-radius:8px;background:var(--amber-soft);color:var(--amber);font-size:12px;">⚠ ${warnParts.join(' | ')}</div>` : '');
       $('csv-confirm-btn').disabled = valid.length === 0;
     });
     $('csv-confirm-btn').addEventListener('click', async () => {

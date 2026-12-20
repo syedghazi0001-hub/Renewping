@@ -186,7 +186,7 @@ async function runDailyReminders(env) {
   let sent = 0;
   for (const item of rows.results || []) {
     const left = daysUntil(item.expiry_date);
-    const stages = String(item.reminder_days || '60,30,7,1')
+    const stages = String(item.reminder_days || '30,7,2,1')
       .split(',').map((n) => parseInt(n.trim(), 10)).filter((n) => !Number.isNaN(n)).sort((a, b) => a - b);
 
     let stage = null;
@@ -199,7 +199,7 @@ async function runDailyReminders(env) {
     if (stage === null || item.last_reminder_stage === stage) continue;
 
     const isEscalated = left <= Number(item.escalation_days || 7) || item.deadline_type === 'hard';
-    const label = left <= 0 ? `EXPIRED (${Math.abs(left)}d ago)` : `Due in ${left} day(s)`;
+    const label = left < 0 ? `ERROR: OVERDUE (${Math.abs(left)}d ago) — Not Renewed!` : left === 0 ? `ERROR: DUE TODAY — Renew Immediately!` : `Due in ${left} day(s)`;
     const tag = item.deadline_type === 'hard' ? '[HARD]' : '[SOFT]';
 
     await notify(
@@ -238,7 +238,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '4.0.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '4.1.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -275,7 +275,7 @@ async function handleApi(request, env, path, segments) {
     await notify(env, companyId, null, 'system', 'Welcome to RenewPing v3', 'Default categories and Head Office branch created.');
 
     return json(
-      { ok: true, token, user: { id: userId, name, email, role: 'owner', company_id: companyId, company_name: companyName, plan: 'free', item_limit: 15, employee_limit: 1, alert_email: email, reminder_days: '60,30,7,1', escalation_days: 7 } },
+      { ok: true, token, user: { id: userId, name, email, role: 'owner', company_id: companyId, company_name: companyName, plan: 'free', item_limit: 15, employee_limit: 1, alert_email: email, reminder_days: '30,7,2,1', escalation_days: 7 } },
       201,
       { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` }
     );
@@ -426,7 +426,7 @@ async function handleApi(request, env, path, segments) {
     ).bind(
       String(b.company_name || auth.company_name).trim(),
       String(b.alert_email || '').trim(),
-      String(b.reminder_days || '60,30,7,1').trim(),
+      String(b.reminder_days || '30,7,2,1').trim(),
       parseInt(b.escalation_days ?? 7, 10) || 7,
       auth.company_id
     ).run();
@@ -525,16 +525,23 @@ async function handleApi(request, env, path, segments) {
         createdBranches++;
       }
 
+      const dupCheck = await env.DB.prepare(
+        `SELECT id FROM items WHERE company_id = ? AND LOWER(title) = LOWER(?) AND LOWER(COALESCE(entity_name,'')) = LOWER(?) AND expiry_date = ? LIMIT 1`
+      ).bind(auth.company_id, title, String(r.entity_name || ''), expiry).first();
+      if (dupCheck) { skipped++; continue; }
+
       let empId = null;
-      const staffName = String(r.staff_name || r.employee_name || r.owner_name || '').trim();
+      const staffName = String(r.staff_name || r.employee_name || r.vendor_name || r.owner_name || '').trim();
       if (staffName) {
         const key = staffName.toLowerCase();
         if (empMap.has(key)) {
           empId = empMap.get(key);
         } else if (empCount < auth.employee_limit) {
+          const isVendor = /(transport|logistics|llc|inc|ltd|pvt|corp|company|enterprises|traders|services|agency|motors|suppliers)/i.test(staffName) || Boolean(r.vendor_name);
+          const eType = isVendor ? 'Vendor' : 'Employee';
           const er = await env.DB.prepare(
-            `INSERT INTO employees (company_id, name, email, branch_name, type) VALUES (?, ?, ?, ?, 'Employee')`
-          ).bind(auth.company_id, staffName, String(r.owner_email || ''), brName).run();
+            `INSERT INTO employees (company_id, name, email, branch_name, type) VALUES (?, ?, ?, ?, ?)`
+          ).bind(auth.company_id, staffName, String(r.owner_email || ''), brName, eType).run();
           empId = er.meta.last_row_id;
           empMap.set(key, empId);
           empCount++;
@@ -585,7 +592,7 @@ async function handleApi(request, env, path, segments) {
       String(b.entity_name || ''), holderRes.empId,
       String(b.owner_email || ''), isValidDate(b.notice_date) ? b.notice_date : null, expiry,
       isValidDate(b.grace_date) ? b.grace_date : null, dtype,
-      Number(b.renewal_cost || 0), String(b.reminder_days || auth.reminder_days || '60,30,7,1'),
+      Number(b.renewal_cost || 0), String(b.reminder_days || auth.reminder_days || '30,7,2,1'),
       JSON.stringify(Array.isArray(b.checklist) ? b.checklist : []),
       JSON.stringify(Array.isArray(b.custom_fields) ? b.custom_fields : []),
       b.file_name ? String(b.file_name) : null, String(b.notes || '')
@@ -669,7 +676,7 @@ async function handleApi(request, env, path, segments) {
         String(b.owner_email || ''), isValidDate(b.notice_date) ? b.notice_date : null,
         expStr, isValidDate(b.grace_date) ? b.grace_date : null,
         dtype, Number(b.renewal_cost || 0),
-        String(b.reminder_days || auth.reminder_days || '60,30,7,1'),
+        String(b.reminder_days || auth.reminder_days || '30,7,2,1'),
         JSON.stringify(Array.isArray(b.custom_fields) ? b.custom_fields : []),
         b.file_name ? String(b.file_name) : null, String(b.notes || ''), itemId, auth.company_id
       ).run();
@@ -725,6 +732,14 @@ async function handleApi(request, env, path, segments) {
 
   if (path === '/notifications/read-all' && method === 'POST') {
     await env.DB.prepare(`UPDATE notifications SET is_read = 1 WHERE company_id = ?`).bind(auth.company_id).run();
+    return json({ ok: true });
+  }
+  if (path === '/notifications/clear-all' && method === 'DELETE') {
+    await env.DB.prepare(`DELETE FROM notifications WHERE company_id = ?`).bind(auth.company_id).run();
+    return json({ ok: true });
+  }
+  if (segments[0] === 'notifications' && segments[1] && method === 'DELETE') {
+    await env.DB.prepare(`DELETE FROM notifications WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
     return json({ ok: true });
   }
 

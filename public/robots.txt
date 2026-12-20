@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://renewping.syed-m-ghazi-j-23e.workers.dev/sitemap.xml

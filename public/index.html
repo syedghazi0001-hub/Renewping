@@ -7,15 +7,33 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <meta name="description" content="RenewPing helps organizations track employee licenses, vendor permits, insurance policies, contracts, and renewal deadlines with smart local OCR and instant alerts." />
+  <meta name="keywords" content="expiry tracker, document renewal software, compliance tracker, permit tracker, license renewal alerts, vendor compliance" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="RenewPing — Organization Compliance & Expiry Hub" />
+  <meta property="og:description" content="Track every license, permit, contract, staff record, and vendor renewal deadline from one clean workspace." />
+  <meta property="og:image" content="/icon-512.png" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="RenewPing — Organization Compliance & Expiry Hub" />
+  <meta name="twitter:description" content="Smart local OCR, instant expiry alerts, staff & vendor directories, and renewal budget tracking." />
   <link rel="manifest" href="/manifest.json" />
   <meta name="theme-color" content="#0f172a" />
+  <script type="application/ld+json">
+  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"RenewPing","applicationCategory":"BusinessApplication","operatingSystem":"Web","description":"Organization compliance, document renewal, and expiry tracking platform with smart OCR and automated alerts.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+  </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <div id="update-banner" class="update-banner hidden">
+    <span>New update available — please refresh the page.</span>
+    <button type="button" class="btn btn-accent btn-sm" id="update-refresh-btn">Refresh</button>
+  </div>
   <!-- ── PUBLIC MAGIC UPLOAD VIEW (?upload=TOKEN) ── -->
   <div id="magic-view" class="center-screen hidden">
     <div class="auth-card">
-      <div class="brand-row"><span class="brand-mark">R</span> RenewPing</div>
+      <div class="brand-row"><img src="/logo.png" alt="RenewPing logo" class="brand-logo-img" /> RenewPing</div>
       <h1 class="auth-title" id="magic-item-title">Submit Renewed Document</h1>
       <p class="auth-sub" id="magic-item-sub">Your submission goes to the manager's Approval Queue.</p>
       <div class="dropzone" id="magic-dropzone">
@@ -37,7 +55,7 @@
   <!-- ── AUTH VIEW ── -->
   <div id="auth-view" class="center-screen">
     <div class="auth-card">
-      <div class="brand-row"><span class="brand-mark">R</span> RenewPing</div>
+      <div class="brand-row"><img src="/logo.png" alt="RenewPing logo" class="brand-logo-img" /> RenewPing</div>
       <h1 class="auth-title">Compliance, simplified.</h1>
       <p class="auth-sub">Track every employee, license, permit, contract, and renewal deadline from one workspace.</p>
       <div class="tabs">
@@ -68,7 +86,7 @@
     <aside id="sidebar" class="sidebar">
       <div class="sb-head">
         <div class="brand-row">
-          <span class="brand-mark">R</span>
+          <img src="/logo.png" alt="RenewPing logo" class="brand-logo-img" />
           <span class="sb-brand-text">RenewPing</span>
         </div>
         <button type="button" class="sb-toggle" id="sb-collapse-btn" title="Collapse sidebar">

@@ -2,6 +2,8 @@
 (function () {
   'use strict';
 
+  const APP_VERSION = '4.0.0';
+  let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
     token: localStorage.getItem('rp_v3_token') || '',
@@ -768,8 +770,18 @@
         } else if (parsed.holder_name) {
           $('item-holder-name').value = parsed.holder_name;
           $('item-holder-type').value = parsed.holder_type || 'Vendor';
+          const empSel = $('item-employee');
+          const pendingVal = `__pending__:${parsed.holder_name}`;
+          let opt = Array.from(empSel.options).find((o) => o.value === pendingVal);
+          if (!opt) {
+            opt = document.createElement('option');
+            opt.value = pendingVal;
+            opt.textContent = `${parsed.holder_name} (${parsed.holder_type} — auto-save)`;
+            empSel.appendChild(opt);
+          }
+          empSel.value = pendingVal;
           if (hintEl) {
-            hintEl.textContent = `Detected ${parsed.holder_type}: "${parsed.holder_name}" — will auto-create on save (or link if exists).`;
+            hintEl.textContent = `Auto-filled ${parsed.holder_type}: "${parsed.holder_name}" — saves directly into ${parsed.holder_type === 'Vendor' ? 'Vendors' : 'Staff'}.`;
             hintEl.classList.remove('hidden');
           }
           filled.push(`${parsed.holder_type}: ${parsed.holder_name}`);
@@ -1320,6 +1332,7 @@
     if ($('item-holder-name')) $('item-holder-name').value = '';
     if ($('item-holder-type')) $('item-holder-type').value = '';
     if ($('ocr-holder-hint')) $('ocr-holder-hint').classList.add('hidden');
+    Array.from($('item-employee').options).filter((o) => o.value.startsWith('__pending__:')).forEach((o) => o.remove());
     $('modal-title').textContent = item ? 'Edit Document' : 'Add Document';
     if (item) {
       $('item-title').value = item.title || '';
@@ -1822,7 +1835,7 @@
         title: $('item-title').value.trim(),
         category: $('item-category').value,
         branch_name: $('item-branch').value,
-        employee_id: $('item-employee').value || null,
+        employee_id: ($('item-employee').value && !$('item-employee').value.startsWith('__pending__:')) ? $('item-employee').value : null,
         entity_name: $('item-entity').value.trim(),
         notice_date: $('item-notice').value || null,
         expiry_date: $('item-expiry').value,
@@ -2243,6 +2256,19 @@
     $('backend-mode-pill').textContent = 'Offline / Demo Mode Available';
     showAuth();
   }
+
+  $('update-refresh-btn')?.addEventListener('click', () => window.location.reload());
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden || STATE.mode !== 'cloudflare-d1') return;
+    if (Date.now() - lastVersionCheck < 300000) return;
+    lastVersionCheck = Date.now();
+    try {
+      const h = await fetch('/api/health', { cache: 'no-store' }).then((r) => r.json());
+      if (h.ok && h.version && h.version !== APP_VERSION) {
+        $('update-banner')?.classList.remove('hidden');
+      }
+    } catch {}
+  });
 
   boot();
 })();

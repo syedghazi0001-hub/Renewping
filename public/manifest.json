@@ -1,17 +1,13 @@
 {
-  "name": "RenewPing — Compliance & Expiry Hub",
+  "name": "RenewPing — Organization Compliance & Expiry Hub",
   "short_name": "RenewPing",
-  "description": "Organization document compliance, renewals, approvals, budget forecasting, and free OCR expiry detection.",
+  "description": "Track licenses, permits, insurance, contracts, staff, vendors, and renewal deadlines in one calm workspace.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
+  "background_color": "#f8fafc",
   "theme_color": "#0f172a",
-  "orientation": "any",
   "icons": [
-    {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='42' fill='%230f172a'/%3E%3Ccircle cx='96' cy='96' r='48' fill='none' stroke='%2310b981' stroke-width='14'/%3E%3Cpath d='M96 68v32l20 14' fill='none' stroke='%23f8fafc' stroke-width='14' stroke-linecap='round'/%3E%3C/svg%3E",
-      "sizes": "192x192",
-      "type": "image/svg+xml"
-    }
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
   ]
 }

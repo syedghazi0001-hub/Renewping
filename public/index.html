@@ -223,7 +223,7 @@
         <div class="page-head">
           <div>
             <h1 class="page-title">Compliance Dashboard</h1>
-            <p class="page-sub" id="dash-sub">Live status across all tracked documents and renewals.</p>
+            <p class="page-sub" id="dash-sub"></p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-secondary btn-sm" id="csv-btn">Export CSV</button>
@@ -239,42 +239,49 @@
           <div class="kpi-card">
             <div class="kpi-label">Expired</div>
             <div class="kpi-value c-red" id="kpi-expired">0</div>
-            <div class="kpi-foot">Urgent action required</div>
+            
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Expiring ≤ 30 Days</div>
             <div class="kpi-value c-amber" id="kpi-soon">0</div>
-            <div class="kpi-foot">Auto-reminders active</div>
+            
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Due Next 90 Days</div>
             <div class="kpi-value" id="kpi-cost">$0</div>
-            <div class="kpi-foot">Estimated renewal budget</div>
+            
           </div>
         </section>
 
         <section class="panel" style="margin-bottom:16px;">
           <div class="panel-head-row">
-            <div>
-              <h3 style="font-size:15px;font-weight:700;margin-bottom:2px;">Action Required (Expired &amp; Nearest Due)</h3>
-              <p class="card-sub" style="margin-bottom:0;" id="dash-urgent-sub">Showing top 5 most urgent renewals sorted by expiry date.</p>
-            </div>
+            <h3 style="font-size:15px;font-weight:700;margin:0;">Action Required <span id="dash-count-badge" class="badge badge-gray" style="margin-left:6px;">0</span></h3>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <select id="dash-type-filter" class="search-input" style="min-width:120px;padding:6px 10px;">
+              <select id="dash-status-filter" class="search-input" style="min-width:130px;padding:6px 10px;">
+                <option value="urgent" selected>Expired &amp; ≤30d</option>
+                <option value="all">All Status</option>
+                <option value="expired">Expired Only</option>
+                <option value="soon">≤ 30 Days</option>
+                <option value="safe">Safe</option>
+              </select>
+              <select id="dash-type-filter" class="search-input" style="min-width:112px;padding:6px 10px;">
                 <option value="all">All Types</option>
                 <option value="vendor">Vendors</option>
                 <option value="staff">Staff</option>
                 <option value="general">General</option>
               </select>
-              <select id="dash-limit-filter" class="search-input" style="min-width:96px;padding:6px 10px;">
+              <select id="dash-limit-filter" class="search-input" style="min-width:100px;padding:6px 10px;">
                 <option value="5" selected>Top 5</option>
                 <option value="10">Top 10</option>
+                <option value="25">Top 25</option>
+                <option value="all">Show All</option>
               </select>
-              <button class="btn btn-secondary btn-sm" id="dash-see-all-btn" type="button">See All →</button>
+              <button class="btn btn-secondary btn-sm" id="dash-see-all-btn" type="button">All Docs</button>
             </div>
           </div>
           <div class="list-head-row">
-            <div>Document &amp; Holder</div>
+            <div>#</div>
+            <div>Document</div>
             <div>Due Date</div>
             <div>Status</div>
             <div>Cost</div>
@@ -285,11 +292,8 @@
 
         <section class="panel">
           <div class="panel-head-row">
-            <div>
-              <h3 style="font-size:15px;font-weight:700;margin-bottom:2px;">Pending Approvals</h3>
-              <p class="card-sub" style="margin-bottom:0;">Documents waiting for manager review.</p>
-            </div>
-            <button class="btn btn-secondary btn-sm" data-action="goto-approvals" type="button">View Queue →</button>
+            <h3 style="font-size:15px;font-weight:700;margin:0;">Pending Approvals</h3>
+            <button class="btn btn-secondary btn-sm" data-action="goto-approvals" type="button">Queue</button>
           </div>
           <div id="dash-approvals-preview"></div>
         </section>
@@ -300,7 +304,7 @@
         <div class="page-head">
           <div>
             <h1 class="page-title">All Documents</h1>
-            <p class="page-sub" id="items-sub">Filter by status, category, branch, or hard/soft deadline.</p>
+            <p class="page-sub" id="items-sub"></p>
           </div>
         </div>
         <div class="toolbar">
@@ -332,7 +336,8 @@
         </div>
         <section class="panel">
           <div class="list-head-row">
-            <div>Document &amp; Holder</div>
+            <div>#</div>
+            <div>Document</div>
             <div>Due Date</div>
             <div>Status</div>
             <div>Cost</div>

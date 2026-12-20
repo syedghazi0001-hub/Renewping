@@ -11,6 +11,54 @@ const json = (data, status = 200, extraHeaders = {}) =>
 
 const err = (message, status = 400) => json({ ok: false, error: message }, status);
 
+const SEC_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'X-XSS-Protection': '0',
+};
+
+function withSecurityHeaders(res, isApi = false) {
+  const headers = new Headers(res.headers);
+  Object.entries(SEC_HEADERS).forEach(([k, v]) => headers.set(k, v));
+  if (isApi) headers.set('Cache-Control', 'no-store');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+function safeEqual(a, b) {
+  const sa = String(a || ''), sb = String(b || '');
+  if (sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  return diff === 0;
+}
+
+const LOGIN_ATTEMPTS = new Map();
+function isLoginBlocked(ip) {
+  const now = Date.now();
+  const rec = LOGIN_ATTEMPTS.get(ip);
+  if (!rec) return false;
+  if (now > rec.resetAt) { LOGIN_ATTEMPTS.delete(ip); return false; }
+  return rec.count >= 10;
+}
+function recordLoginFail(ip) {
+  const now = Date.now();
+  const rec = LOGIN_ATTEMPTS.get(ip);
+  if (!rec || now > rec.resetAt) {
+    LOGIN_ATTEMPTS.set(ip, { count: 1, resetAt: now + 300000 });
+  } else {
+    rec.count++;
+  }
+}
+function clearLoginFails(ip) { LOGIN_ATTEMPTS.delete(ip); }
+
+const BLOCKED_PROBES = [
+  '/admin', '/wp-admin', '/wp-login', '/phpmyadmin', '/pma',
+  '/.env', '/.git', '/config', '/backup', '/server-status', '/api/admin'
+];
+
+
 function randomToken(bytes = 24) {
   const arr = new Uint8Array(bytes);
   crypto.getRandomValues(arr);
@@ -54,7 +102,9 @@ function makePortalUsername(name) {
 }
 
 function makePortalPassword() {
-  const num = Math.floor(1000 + Math.random() * 9000);
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  const num = 100000 + (buf[0] % 900000);
   return `RP-${num}`;
 }
 
@@ -268,7 +318,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.3.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.4.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -307,11 +357,13 @@ async function handleApi(request, env, path, segments) {
     return json(
       { ok: true, token, user: { id: userId, name, email, role: 'owner', company_id: companyId, company_name: companyName, plan: 'free', item_limit: 15, employee_limit: 1, alert_email: email, reminder_days: '30,7,2,1', escalation_days: 7 } },
       201,
-      { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` }
+      { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` }
     );
   }
 
   if (path === '/auth/login' && method === 'POST') {
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    if (isLoginBlocked(ip)) return err('Too many failed attempts. Wait 5 minutes.', 429);
     const b = await request.json();
     const identifier = String(b.email || b.username || '').trim().toLowerCase();
     const password = String(b.password || '');
@@ -325,12 +377,13 @@ async function handleApi(request, env, path, segments) {
     ).bind(identifier, identifier).first();
     if (user) {
       const check = await hashPassword(password, user.password_salt);
-      if (check === user.password_hash) {
+      if (safeEqual(check, user.password_hash)) {
         const token = randomToken(24);
         const expires = new Date(Date.now() + 30 * 86400000).toISOString();
         await env.DB.prepare(`INSERT INTO sessions (token, user_id, company_id, expires_at) VALUES (?, ?, ?, ?)`).bind(token, user.id, user.company_id, expires).run();
         const { password_hash, password_salt, ...safeUser } = user;
-        return json({ ok: true, role_mode: 'admin', token, user: safeUser }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000` });
+        clearLoginFails(ip);
+        return json({ ok: true, role_mode: 'admin', token, user: safeUser }, 200, { 'Set-Cookie': `rp_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` });
       }
     }
 
@@ -346,6 +399,7 @@ async function handleApi(request, env, path, segments) {
         env.DB.prepare(`SELECT id, title, category, entity_name, expiry_date, notice_date, grace_date, deadline_type, status FROM items WHERE company_id = ? AND employee_id = ? ORDER BY expiry_date ASC`).bind(emp.company_id, emp.id).all(),
         env.DB.prepare(`SELECT id, title, start_date, end_date, notes FROM holidays WHERE company_id = ? ORDER BY start_date ASC`).bind(emp.company_id).all(),
       ]);
+      clearLoginFails(ip);
       return json({
         ok: true, role_mode: 'portal', token,
         profile: { id: emp.id, name: emp.name, type: emp.type, company_name: emp.company_name, portal_username: emp.portal_username || makePortalUsername(emp.name) },
@@ -354,6 +408,7 @@ async function handleApi(request, env, path, segments) {
       });
     }
 
+    recordLoginFail(ip);
     return err('Invalid Email / ID or password.', 401);
   }
 
@@ -911,16 +966,23 @@ async function handleApi(request, env, path, segments) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const p = url.pathname.toLowerCase();
+    if (BLOCKED_PROBES.some((bp) => p === bp || p.startsWith(bp + '/'))) {
+      return withSecurityHeaders(new Response('Not Found', { status: 404 }));
+    }
     if (url.pathname.startsWith('/api/')) {
       const sub = url.pathname.slice(4);
       const segments = sub.split('/').filter(Boolean);
       try {
-        return await handleApi(request, env, sub, segments);
+        const res = await handleApi(request, env, sub, segments);
+        return withSecurityHeaders(res, true);
       } catch (e) {
-        return err(`Server error: ${e.message}`, 500);
+        console.error('API error:', e && e.message);
+        return withSecurityHeaders(err('Server error.', 500), true);
       }
     }
-    return env.ASSETS.fetch(request);
+    const assetRes = await env.ASSETS.fetch(request);
+    return withSecurityHeaders(assetRes, false);
   },
 
   async scheduled(_event, env, ctx) {

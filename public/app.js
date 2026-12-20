@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '5.3.0';
+  const APP_VERSION = '5.4.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -25,8 +25,9 @@
     filterCat: 'all',
     filterBranch: 'all',
     sortBy: 'nearest',
+    dashStatusFilter: 'urgent',
     dashTypeFilter: 'all',
-    dashLimit: 5,
+    dashLimit: '5',
     searchQuery: '',
     calDate: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
     activeItemId: null,
@@ -1092,32 +1093,36 @@
     $('kpi-expired').textContent = expired;
     $('kpi-soon').textContent = soon;
     $('kpi-cost').textContent = money(cost90);
-    $('dash-sub').textContent = `${total} tracked documents across ${STATE.branches.length} branch(es) · ${STATE.employees.length} staff/vendors.`;
+    $('dash-sub').textContent = `${total} docs · ${STATE.employees.length} staff/vendors`;
 
+    const dashStatus = STATE.dashStatusFilter || 'urgent';
     const dashType = STATE.dashTypeFilter || 'all';
-    const dashLimit = Number(STATE.dashLimit) || 5;
-    const allSorted = STATE.items
+    const dashLimitRaw = STATE.dashLimit || '5';
+    const filtered = STATE.items
       .map((it) => ({ it, st: statusOf(it), et: getEntityType(it) }))
-      .filter((x) => dashType === 'all' || x.et === dashType)
+      .filter((x) => {
+        if (dashType !== 'all' && x.et !== dashType) return false;
+        if (dashStatus === 'urgent') return x.st.left <= 30;
+        if (dashStatus === 'expired') return x.st.key === 'expired';
+        if (dashStatus === 'soon') return x.st.key === 'soon';
+        if (dashStatus === 'safe') return x.st.key === 'safe';
+        return true;
+      })
       .sort((a, b) => a.st.left - b.st.left);
 
-    const urgentPool = allSorted.filter((x) => x.st.left <= 30);
-    const displayList = (urgentPool.length ? urgentPool : allSorted).slice(0, dashLimit);
-    const subEl = $('dash-urgent-sub');
-    if (subEl) {
-      subEl.textContent = urgentPool.length
-        ? `Showing top ${displayList.length} of ${urgentPool.length} expired/nearest urgent renewal(s) (sorted by due date).`
-        : `No overdue or ≤30d items right now — showing ${displayList.length} nearest upcoming renewal(s).`;
-    }
+    const displayList = dashLimitRaw === 'all' ? filtered : filtered.slice(0, Number(dashLimitRaw) || 5);
+    const countBadge = $('dash-count-badge');
+    if (countBadge) countBadge.textContent = `${displayList.length}/${filtered.length}`;
 
     const urgentEl = $('dash-urgent-list');
     if (!displayList.length) {
-      urgentEl.innerHTML = `<div class="empty-state" style="padding:26px 18px;">No documents match this filter. Click <strong>+ Add Item</strong> or switch to <strong>All Types</strong>.</div>`;
+      urgentEl.innerHTML = `<div class="empty-state" style="padding:20px;">No items.</div>`;
     } else {
-      const moreCount = Math.max(0, allSorted.length - displayList.length);
+      const moreCount = Math.max(0, filtered.length - displayList.length);
       urgentEl.innerHTML = displayList
-        .map(({ it, st, et }) => `
+        .map(({ it, st, et }, idx) => `
           <div class="item-row">
+            <div class="row-num">${idx + 1}</div>
             <div style="min-width:0;">
               <div class="item-title">
                 ${esc(it.title)}
@@ -1135,20 +1140,21 @@
             </div>
           </div>`)
         .join('')
-        + (moreCount > 0 ? `<div class="dash-more-foot"><span>+${moreCount} more document(s) hidden on Dashboard to keep it clean.</span><button class="btn btn-secondary btn-sm" data-action="see-all" type="button">See All (${allSorted.length})</button></div>` : '');
+        + (moreCount > 0 ? `<div class="dash-more-foot"><span>+${moreCount} more</span><button class="btn btn-secondary btn-sm" data-action="dash-expand-all" type="button">Show All Here (${filtered.length})</button></div>` : '');
     }
 
     const pending = STATE.approvals.filter((a) => a.status === 'pending').slice(0, 5);
     const appPrev = $('dash-approvals-preview');
     if (!pending.length) {
-      appPrev.innerHTML = `<div class="empty-state" style="padding:18px;">No pending uploads waiting for review.</div>`;
+      appPrev.innerHTML = `<div class="empty-state" style="padding:14px;">None pending.</div>`;
     } else {
       appPrev.innerHTML = pending
-        .map((a) => `
-          <div class="item-row" style="grid-template-columns:2fr 1fr 1fr auto;">
+        .map((a, idx) => `
+          <div class="item-row" style="grid-template-columns:36px 2fr 1fr 1fr auto;">
+            <div class="row-num">${idx + 1}</div>
             <div>
               <div style="font-weight:600;font-size:13.5px;">${esc(a.item_title)}</div>
-              <div style="font-size:12px;color:var(--muted);">Submitted by ${esc(a.submitted_by)}</div>
+              <div style="font-size:12px;color:var(--muted);">${esc(a.submitted_by)}</div>
             </div>
             <div class="item-meta">Old: ${esc(a.current_expiry || '—')}</div>
             <div style="font-weight:700;color:var(--accent);font-size:13px;">New: ${esc(a.new_expiry_date)}</div>
@@ -1182,30 +1188,31 @@
       });
 
     const sub = $('items-sub');
-    if (sub) sub.textContent = `Showing ${list.length} of ${STATE.items.length} document(s) in horizontal rows.`;
+    if (sub) sub.textContent = `${list.length} of ${STATE.items.length}`;
 
     const container = $('items-list');
     if (!list.length) {
-      container.innerHTML = `<div class="empty-state">No documents match your filter. Click <strong>+ Add Item</strong> or adjust filters.</div>`;
+      container.innerHTML = `<div class="empty-state">No items.</div>`;
       return;
     }
 
     container.innerHTML = list
-      .map(({ it, st, et }) => {
+      .map(({ it, st, et }, idx) => {
         const checks = parseChecklist(it.checklist_json);
         const doneChecks = checks.filter((c) => c.done).length;
         return `
         <div class="item-row">
+          <div class="row-num">${idx + 1}</div>
           <div style="min-width:0;">
             <div class="item-title">
               ${esc(it.title)}
               <span class="badge ${it.deadline_type === 'hard' ? 'badge-red' : 'badge-gray'}">${it.deadline_type === 'hard' ? 'Hard' : 'Soft'}</span>
               ${entityTypeBadge(et)}
-              ${checks.length ? `<span class="badge badge-blue">${doneChecks}/${checks.length} steps</span>` : ''}
+              ${checks.length ? `<span class="badge badge-blue">${doneChecks}/${checks.length}</span>` : ''}
             </div>
             <div class="item-meta">${esc(it.category)} · ${esc(it.entity_name || '—')} ${it.branch_name ? '· ' + esc(it.branch_name) : ''}</div>
           </div>
-          <div><div style="font-weight:600;font-size:13px;">${esc(it.expiry_date)}</div><div class="item-meta">${it.notice_date ? 'Notice: ' + esc(it.notice_date) : 'No notice date'}</div></div>
+          <div><div style="font-weight:600;font-size:13px;">${esc(it.expiry_date)}</div></div>
           <div><span class="badge ${st.cls}">${esc(st.label)}</span></div>
           <div style="font-weight:600;font-size:13px;">${money(it.renewal_cost)}</div>
           <div class="row-actions">
@@ -1229,7 +1236,7 @@
     el.innerHTML = STATE.approvals
       .map(
         (a) => `
-        <div class="item-row">
+        <div class="item-row" style="grid-template-columns:2.2fr 1fr 1fr 1fr auto;">
           <div>
             <div class="item-title">${esc(a.item_title)} <span class="badge ${a.status === 'pending' ? 'badge-yellow' : a.status === 'approved' ? 'badge-green' : 'badge-red'}">${esc(a.status)}</span></div>
             <div class="item-meta">Submitted by <strong>${esc(a.submitted_by)}</strong> ${a.notes ? '· ' + esc(a.notes) : ''}</div>
@@ -2016,7 +2023,8 @@
       });
     });
     $('dash-type-filter')?.addEventListener('change', (e) => { STATE.dashTypeFilter = e.target.value; renderDashboard(); });
-    $('dash-limit-filter')?.addEventListener('change', (e) => { STATE.dashLimit = Number(e.target.value) || 5; renderDashboard(); });
+    $('dash-status-filter')?.addEventListener('change', (e) => { STATE.dashStatusFilter = e.target.value; renderDashboard(); });
+    $('dash-limit-filter')?.addEventListener('change', (e) => { STATE.dashLimit = e.target.value; renderDashboard(); });
     $('dash-see-all-btn')?.addEventListener('click', () => switchView('items'));
     $('type-filter')?.addEventListener('change', (e) => { STATE.filterType = e.target.value; renderItems(); });
     $('sort-filter')?.addEventListener('change', (e) => { STATE.sortBy = e.target.value; renderItems(); });
@@ -2038,6 +2046,7 @@
 
       if (action === 'goto-approvals') return switchView('approvals');
       if (action === 'see-all') return switchView('items');
+      if (action === 'dash-expand-all') { STATE.dashLimit = 'all'; if ($('dash-limit-filter')) $('dash-limit-filter').value = 'all'; return renderDashboard(); }
       if (action === 'detail') return openDetailModal(id, false);
       if (action === 'renew') return openDetailModal(id, true);
       if (action === 'edit') return openItemModal(STATE.items.find((i) => Number(i.id) === id));

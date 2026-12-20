@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.3.1';
+  const APP_VERSION = '6.4.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -2885,15 +2885,13 @@
       const h = await fetch('/api/health').then((r) => r.json());
       if (h.ok && h.mode === 'cloudflare-d1') {
         STATE.mode = 'cloudflare-d1';
-        $('backend-mode-pill').textContent = 'Connected: Cloudflare D1 (Live v5.1)';
-        if (STATE.token) {
-          try {
-            await loadWorkspace();
-            return;
-          } catch {
-            STATE.token = '';
-            localStorage.removeItem('rp_v3_token');
-          }
+        $('backend-mode-pill').textContent = 'Connected: Cloudflare D1 (Live v6.4)';
+        try {
+          await loadWorkspace();
+          return;
+        } catch {
+          STATE.token = '';
+          localStorage.removeItem('rp_v3_token');
         }
         showAuth();
         return;

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.7.0';
+  const APP_VERSION = '6.7.1';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -3193,5 +3193,8 @@
   $('sb-upgrade-btn')?.addEventListener('click', () => openPaywallModal(''));
   $('settings-upgrade-btn')?.addEventListener('click', () => openPaywallModal(''));
   $('pw-checkout-btn')?.addEventListener('click', startPaddleCheckout);
+  $('paywall-modal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'paywall-modal') closeModal('paywall-modal');
+  }); // pw-backdrop-close
 
 })();

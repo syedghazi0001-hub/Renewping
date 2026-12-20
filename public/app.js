@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '5.4.0';
+  const APP_VERSION = '5.5.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -1235,15 +1235,16 @@
     }
     el.innerHTML = STATE.approvals
       .map(
-        (a) => `
-        <div class="item-row" style="grid-template-columns:2.2fr 1fr 1fr 1fr auto;">
-          <div>
+        (a, idx) => `
+        <div class="approval-row">
+          <div class="row-num">${idx + 1}</div>
+          <div style="min-width:0;">
             <div class="item-title">${esc(a.item_title)} <span class="badge ${a.status === 'pending' ? 'badge-yellow' : a.status === 'approved' ? 'badge-green' : 'badge-red'}">${esc(a.status)}</span></div>
-            <div class="item-meta">Submitted by <strong>${esc(a.submitted_by)}</strong> ${a.notes ? '· ' + esc(a.notes) : ''}</div>
+            <div class="item-meta">${esc(a.submitted_by)}${a.notes ? ' · ' + esc(a.notes) : ''}</div>
           </div>
-          <div><div class="item-meta">Old expiry</div><div style="font-weight:600;">${esc(a.current_expiry || '—')}</div></div>
-          <div><div class="item-meta">New expiry</div><div style="font-weight:700;color:var(--accent);">${esc(a.new_expiry_date)}</div></div>
-          <div class="item-meta">${esc(a.review_note || (a.status === 'pending' ? 'Awaiting manager' : ''))}</div>
+          <div style="font-size:13px;font-weight:600;">${esc(a.current_expiry || '—')}</div>
+          <div style="font-size:13px;font-weight:700;color:var(--accent);">${esc(a.new_expiry_date)}</div>
+          <div class="item-meta">${esc(a.review_note || (a.status === 'pending' ? 'Pending' : 'Done'))}</div>
           <div class="row-actions">
             ${
               a.status === 'pending'
@@ -1308,29 +1309,22 @@
     $('calendar-grid').innerHTML = `<div class="cal-grid">${headers}${cells}</div>`;
   }
 
-  function renderPersonCard(e, badgeCls) {
+  function renderPersonCard(e, badgeCls, idx) {
     const linkedCount = STATE.items.filter((it) => Number(it.employee_id) === Number(e.id)).length;
     const pUser = e.portal_username || String(e.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const pPass = e.portal_password || '—';
-    const pwBadge = e.password_updated_at ? `<span class="badge badge-yellow" title="${esc(e.password_note || '')}">Password Updated</span>` : '';
+    const pwBadge = e.password_updated_at ? `<span class="badge badge-yellow" title="${esc(e.password_note || '')}">PW Changed</span>` : '';
+    const contactParts = [e.role_title && e.role_title !== 'Auto-detected Vendor' ? e.role_title : '', e.branch_name || '', e.phone || '', e.email || ''].filter(Boolean);
     return `
-      <div class="item-row">
-        <div>
+      <div class="person-row">
+        <div class="row-num">${idx + 1}</div>
+        <div style="min-width:0;">
           <div class="item-title">${esc(e.name)} <span class="badge ${badgeCls}">${esc(e.type)}</span> ${pwBadge}</div>
-          <div class="item-meta">${esc(e.role_title || e.type)}${e.branch_name ? ' · ' + esc(e.branch_name) : ''}${e.phone ? ' · ' + esc(e.phone) : ''}${e.email ? ' · ' + esc(e.email) : ''}</div>
+          ${contactParts.length ? `<div class="item-meta">${esc(contactParts.join(' · '))}</div>` : ''}
         </div>
-        <div>
-          <div style="font-size:12px;color:var(--muted);">Portal ID</div>
-          <div style="font-weight:600;font-size:12.5px;">${esc(pUser)}</div>
-        </div>
-        <div>
-          <div style="font-size:12px;color:var(--muted);">Password</div>
-          <div style="font-weight:600;font-size:12.5px;">${esc(pPass)}</div>
-        </div>
-        <div><span class="badge badge-gray">${linkedCount} doc(s)</span></div>
+        <div style="font-size:13px;font-weight:600;color:var(--text);font-family:monospace;">${esc(pUser)}</div>
+        <div><span class="badge badge-gray">${linkedCount}</span></div>
         <div class="row-actions">
           <button class="btn btn-secondary btn-sm" data-action="person-detail" data-id="${e.id}">Details</button>
-          <button class="btn btn-secondary btn-sm" data-action="copy-login" data-id="${e.id}">Copy Login</button>
           <button class="btn btn-danger btn-sm" data-action="del-emp" data-id="${e.id}">Del</button>
         </div>
       </div>`;
@@ -1339,146 +1333,100 @@
   function renderStaff() {
     const limit = STATE.user?.employee_limit || 1;
     const list = STATE.employees.filter((e) => e.type !== 'Vendor');
-    $('staff-limit-sub').textContent = `${list.length} staff member(s) · Total plan slots used: ${STATE.employees.length} / ${limit}`;
+    $('staff-limit-sub').textContent = `${list.length} staff · Slots: ${STATE.employees.length}/${limit}`;
     const grid = $('staff-grid');
     if (!list.length) {
-      grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted);">No staff members added yet. Click <strong>+ Add Staff Member</strong> to create one.</div>`;
+      grid.innerHTML = `<div class="empty-state" style="padding:22px;">No staff added.</div>`;
       return;
     }
-    grid.innerHTML = list.map((e) => renderPersonCard(e, 'badge-blue')).join('');
+    grid.innerHTML = list.map((e, idx) => renderPersonCard(e, 'badge-blue', idx)).join('');
   }
 
   function renderVendors() {
     const limit = STATE.user?.employee_limit || 1;
     const list = STATE.employees.filter((e) => e.type === 'Vendor');
-    $('vendor-limit-sub').textContent = `${list.length} vendor(s) · Total plan slots used: ${STATE.employees.length} / ${limit}`;
+    $('vendor-limit-sub').textContent = `${list.length} vendors · Slots: ${STATE.employees.length}/${limit}`;
     const grid = $('vendors-grid');
     if (!list.length) {
-      grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted);">No vendors added yet. Click <strong>+ Add Vendor</strong> or scan a document with OCR.</div>`;
+      grid.innerHTML = `<div class="empty-state" style="padding:22px;">No vendors added.</div>`;
       return;
     }
-    grid.innerHTML = list.map((e) => renderPersonCard(e, 'badge-green')).join('');
+    grid.innerHTML = list.map((e, idx) => renderPersonCard(e, 'badge-green', idx)).join('');
   }
 
   function renderCategories() {
     $('categories-list').innerHTML = STATE.categories.length
       ? STATE.categories
-          .map((c) => {
+          .map((c, idx) => {
             const count = STATE.items.filter((it) => String(it.category || '').toLowerCase() === String(c.name).toLowerCase()).length;
             return `
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);">
-              <span style="display:flex;align-items:center;gap:10px;font-weight:600;">
-                <span style="width:12px;height:12px;border-radius:50%;background:${esc(c.color || '#059669')};display:inline-block;"></span>
+            <div class="simple-row">
+              <div class="row-num">${idx + 1}</div>
+              <div style="display:flex;align-items:center;gap:10px;font-weight:600;font-size:13.5px;">
+                <span style="width:11px;height:11px;border-radius:50%;background:${esc(c.color || '#059669')};display:inline-block;flex-shrink:0;"></span>
                 ${esc(c.name)}
-                <span class="badge badge-gray">${count} doc(s)</span>
-              </span>
-              <button class="btn btn-danger btn-sm" data-action="del-cat" data-id="${c.id}">Remove</button>
+              </div>
+              <div><span class="badge badge-gray">${count}</span></div>
+              <div class="row-actions">
+                <button class="btn btn-danger btn-sm" data-action="del-cat" data-id="${c.id}">Del</button>
+              </div>
             </div>`;
           })
           .join('')
-      : `<div class="empty-state" style="padding:14px 0;">No categories yet.</div>`;
+      : `<div class="empty-state" style="padding:18px;">No categories.</div>`;
   }
 
   function renderBranches() {
     $('branches-list').innerHTML = STATE.branches.length
       ? STATE.branches
-          .map((b) => {
+          .map((b, idx) => {
             const count = STATE.items.filter((it) => String(it.branch_name || '').toLowerCase() === String(b.name).toLowerCase()).length;
             return `
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);">
+            <div class="simple-row">
+              <div class="row-num">${idx + 1}</div>
               <div>
-                <strong style="font-size:13.5px;">${esc(b.name)}</strong>
-                <span style="font-size:12px;color:var(--muted);margin-left:6px;">${esc(b.location || '')}</span>
-                <span class="badge badge-gray" style="margin-left:6px;">${count} doc(s)</span>
+                <div style="font-weight:600;font-size:13.5px;">${esc(b.name)}</div>
+                ${b.location ? `<div class="item-meta">${esc(b.location)}</div>` : ''}
               </div>
-              <button class="btn btn-danger btn-sm" data-action="del-branch" data-id="${b.id}">Remove</button>
+              <div><span class="badge badge-gray">${count}</span></div>
+              <div class="row-actions">
+                <button class="btn btn-danger btn-sm" data-action="del-branch" data-id="${b.id}">Del</button>
+              </div>
             </div>`;
           })
           .join('')
-      : `<div class="empty-state" style="padding:14px 0;">No branches yet.</div>`;
+      : `<div class="empty-state" style="padding:18px;">No branches.</div>`;
   }
-
 
   function renderHolidays() {
     const el = $('holidays-list');
     if (!el) return;
     if (!STATE.holidays.length) {
-      el.innerHTML = `<div class="empty-state">No company holidays posted yet. Add one above to notify everyone.</div>`;
+      el.innerHTML = `<div class="empty-state" style="padding:18px;">No holidays posted.</div>`;
       return;
     }
     el.innerHTML = STATE.holidays
-      .map((hl) => {
+      .map((hl, idx) => {
         const s = hl.start_date;
         const e = hl.end_date || s;
         const days = Math.max(1, Math.round((new Date(e) - new Date(s)) / 86400000) + 1);
         const left = daysLeft(s);
         const badge = left < 0 ? `<span class="badge badge-gray">Past</span>` : left === 0 ? `<span class="badge badge-green">Today</span>` : `<span class="badge badge-blue">In ${left}d</span>`;
         return `
-        <div class="item-row">
+        <div class="holiday-row">
+          <div class="row-num">${idx + 1}</div>
           <div>
             <div class="item-title">${esc(hl.title)} ${badge}</div>
-            <div class="item-meta">${esc(hl.notes || 'Company-declared holiday')}</div>
+            ${hl.notes ? `<div class="item-meta">${esc(hl.notes)}</div>` : ''}
           </div>
           <div style="font-weight:600;font-size:13px;">${esc(s)}${e !== s ? ' → ' + esc(e) : ''}</div>
-          <div><span class="badge badge-green">${days} day(s)</span></div>
-          <div></div>
+          <div><span class="badge badge-green">${days}d</span></div>
           <div class="row-actions">
-            <button class="btn btn-danger btn-sm" data-action="del-holiday" data-id="${hl.id}">Remove</button>
+            <button class="btn btn-danger btn-sm" data-action="del-holiday" data-id="${hl.id}">Del</button>
           </div>
         </div>`;
       })
       .join('');
-  }
-
-  function openPersonModal(empId) {
-    const e = STATE.employees.find((x) => Number(x.id) === Number(empId));
-    if (!e) return;
-    const docs = STATE.items.filter((it) => Number(it.employee_id) === Number(e.id));
-    const pUser = e.portal_username || String(e.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const loginUrl = `${window.location.origin}/`;
-    $('pm-title').textContent = `${e.name} (${e.type})`;
-    $('pm-body').innerHTML = `
-      <div class="card" style="padding:14px;margin-bottom:14px;background:var(--surface-2);">
-        <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">Self-Service Portal Login</div>
-        <div style="font-size:13.5px;"><strong>Portal Link:</strong> <a href="${esc(loginUrl)}" target="_blank" style="color:var(--accent);text-decoration:underline;">${esc(loginUrl)}</a></div>
-        <div style="font-size:13.5px;margin-top:4px;"><strong>Username / ID:</strong> ${esc(pUser)} (or "${esc(e.name)}")</div>
-        <div style="font-size:13.5px;margin-top:4px;"><strong>Current Password:</strong> ${esc(e.portal_password || 'Not set')}</div>
-        ${e.password_note ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--amber-soft);color:var(--amber);font-size:12.5px;"><strong>Password Update Log:</strong> ${esc(e.password_note)}</div>` : ''}
-        ${e.password_updated_at ? `<button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px;" data-action="ack-pw" data-id="${e.id}">Mark Password Alert Reviewed</button>` : ''}
-      </div>
-      <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Assigned Documents (${docs.length})</div>
-      ${docs.length ? docs.map((d) => `<div style="padding:8px 0;border-bottom:1px solid var(--border);font-size:13px;display:flex;justify-content:space-between;"><span>${esc(d.title)}</span><span style="color:var(--muted);">Due ${esc(d.expiry_date)}</span></div>`).join('') : '<div style="font-size:12.5px;color:var(--muted);">No documents linked yet.</div>'}
-    `;
-    openModal('person-modal');
-  }
-
-  function showPortalView(data) {
-    STATE.portalData = data;
-    $('auth-view').classList.add('hidden');
-    $('app-view').classList.add('hidden');
-    $('magic-view').classList.add('hidden');
-    $('portal-view').classList.remove('hidden');
-    $('portal-user-name').textContent = `${data.profile.name} (${data.profile.type})`;
-    $('portal-company-name').textContent = `${data.profile.company_name} · Portal ID: ${data.profile.portal_username}`;
-
-    const hols = data.holidays || [];
-    $('portal-holidays-list').innerHTML = hols.length
-      ? hols.map((hl) => `<div style="padding:6px 0;border-bottom:1px solid var(--border);"><strong>${esc(hl.title)}</strong> — ${esc(hl.start_date)} ${hl.notes ? '<br/><small>' + esc(hl.notes) + '</small>' : ''}</div>`).join('')
-      : 'No upcoming company holidays posted.';
-
-    const items = data.items || [];
-    $('portal-items-list').innerHTML = items.length
-      ? items.map((it) => {
-          const st = statusOf(it);
-          return `<div class="item-row">
-            <div><div class="item-title">${esc(it.title)}</div><div class="item-meta">${esc(it.category)} · ${esc(it.entity_name || '')}</div></div>
-            <div><strong>${esc(it.expiry_date)}</strong></div>
-            <div><span class="badge ${st.cls}">${esc(st.label)}</span></div>
-            <div></div>
-            <div class="row-actions"><button class="btn btn-accent btn-sm" data-action="portal-renew" data-id="${it.id}">Submit Renewal</button></div>
-          </div>`;
-        }).join('')
-      : '<div class="empty-state">No documents are currently assigned to you.</div>';
   }
 
   function renderBudget() {

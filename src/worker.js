@@ -17,6 +17,8 @@ const SEC_HEADERS = {
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'X-XSS-Protection': '0',
+  'X-Permitted-Cross-Domain-Policies': 'none',
+  'Cross-Origin-Opener-Policy': 'same-origin',
 };
 
 function withSecurityHeaders(res, isApi = false) {
@@ -25,6 +27,8 @@ function withSecurityHeaders(res, isApi = false) {
   if (isApi) headers.set('Cache-Control', 'no-store');
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
+
+function safeId(raw) { const n = Number(raw); return Number.isInteger(n) && n > 0 ? n : null; }
 
 function safeEqual(a, b) {
   const sa = String(a || ''), sb = String(b || '');
@@ -318,7 +322,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.4.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.5.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -628,7 +632,8 @@ async function handleApi(request, env, path, segments) {
     return json({ ok: true, id: res.meta.last_row_id, name, color }, 201);
   }
   if (segments[0] === 'categories' && segments[1] && method === 'DELETE') {
-    await env.DB.prepare(`DELETE FROM categories WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    const _id = safeId(segments[1]); if (!_id) return err('Invalid ID.', 400);
+    await env.DB.prepare(`DELETE FROM categories WHERE id = ? AND company_id = ?`).bind(_id, auth.company_id).run();
     return json({ ok: true });
   }
 
@@ -643,7 +648,8 @@ async function handleApi(request, env, path, segments) {
     return json({ ok: true, id: res.meta.last_row_id, name, location }, 201);
   }
   if (segments[0] === 'branches' && segments[1] && method === 'DELETE') {
-    await env.DB.prepare(`DELETE FROM branches WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    const _id = safeId(segments[1]); if (!_id) return err('Invalid ID.', 400);
+    await env.DB.prepare(`DELETE FROM branches WHERE id = ? AND company_id = ?`).bind(_id, auth.company_id).run();
     return json({ ok: true });
   }
 
@@ -669,7 +675,8 @@ async function handleApi(request, env, path, segments) {
     return json({ ok: true, id: res.meta.last_row_id, portal_username: pUser, portal_password: pPass }, 201);
   }
   if (segments[0] === 'employees' && segments[1] && method === 'DELETE') {
-    await env.DB.prepare(`DELETE FROM employees WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    const _id = safeId(segments[1]); if (!_id) return err('Invalid ID.', 400);
+    await env.DB.prepare(`DELETE FROM employees WHERE id = ? AND company_id = ?`).bind(_id, auth.company_id).run();
     return json({ ok: true });
   }
 
@@ -937,7 +944,8 @@ async function handleApi(request, env, path, segments) {
     return json({ ok: true, id: res.meta.last_row_id }, 201);
   }
   if (segments[0] === 'holidays' && segments[1] && method === 'DELETE') {
-    await env.DB.prepare(`DELETE FROM holidays WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    const _id = safeId(segments[1]); if (!_id) return err('Invalid ID.', 400);
+    await env.DB.prepare(`DELETE FROM holidays WHERE id = ? AND company_id = ?`).bind(_id, auth.company_id).run();
     return json({ ok: true });
   }
 
@@ -956,7 +964,8 @@ async function handleApi(request, env, path, segments) {
     return json({ ok: true });
   }
   if (segments[0] === 'notifications' && segments[1] && method === 'DELETE') {
-    await env.DB.prepare(`DELETE FROM notifications WHERE id = ? AND company_id = ?`).bind(parseInt(segments[1], 10), auth.company_id).run();
+    const _id = safeId(segments[1]); if (!_id) return err('Invalid ID.', 400);
+    await env.DB.prepare(`DELETE FROM notifications WHERE id = ? AND company_id = ?`).bind(_id, auth.company_id).run();
     return json({ ok: true });
   }
 

@@ -352,10 +352,15 @@
         <div class="page-head">
           <div>
             <h1 class="page-title">Approval Queue</h1>
-            <p class="page-sub">Review staff/vendor submissions before they overwrite valid records.</p>
+            
           </div>
         </div>
-        <section class="panel" id="approvals-list"></section>
+        <section class="panel">
+          <div class="approval-head-row">
+            <div>#</div><div>Document</div><div>Old Date</div><div>New Date</div><div>Status</div><div style="text-align:right;">Actions</div>
+          </div>
+          <div id="approvals-list"></div>
+        </section>
       </main>
 
       <!-- CALENDAR VIEW -->
@@ -378,68 +383,88 @@
       <main class="content hidden" id="view-staff">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Staff Directory</h1>
+            <h1 class="page-title">Staff</h1>
             <p class="page-sub" id="staff-limit-sub">Employees &amp; Contractors</p>
           </div>
           <button class="btn btn-primary btn-sm" id="add-staff-btn">+ Add Staff Member</button>
         </div>
-        <section class="panel" id="staff-grid"></section>
+        <section class="panel">
+          <div class="person-head-row">
+            <div>#</div><div>Name &amp; Contact</div><div>Portal ID</div><div>Docs</div><div style="text-align:right;">Actions</div>
+          </div>
+          <div id="staff-grid"></div>
+        </section>
       </main>
 
       <!-- VENDORS VIEW (SEPARATE) -->
       <main class="content hidden" id="view-vendors">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Vendors Directory</h1>
+            <h1 class="page-title">Vendors</h1>
             <p class="page-sub" id="vendor-limit-sub">External suppliers, transport &amp; partner companies</p>
           </div>
           <button class="btn btn-accent btn-sm" id="add-vendor-btn">+ Add Vendor</button>
         </div>
-        <section class="panel" id="vendors-grid"></section>
+        <section class="panel">
+          <div class="person-head-row">
+            <div>#</div><div>Name &amp; Contact</div><div>Portal ID</div><div>Docs</div><div style="text-align:right;">Actions</div>
+          </div>
+          <div id="vendors-grid"></div>
+        </section>
       </main>
 
       <!-- CATEGORIES VIEW (SEPARATE) -->
       <main class="content hidden" id="view-categories">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Document Categories</h1>
-            <p class="page-sub">Manage custom categories and see linked document counts.</p>
+            <h1 class="page-title">Categories</h1>
+            
           </div>
         </div>
-        <div class="card" style="max-width:680px;">
-          <form id="cat-form" style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;">
-            <input type="text" id="new-cat-name" required placeholder="e.g. Permit, Visa, Tax, Fleet" class="search-input" style="flex:1;min-width:180px;" />
-            <input type="color" id="new-cat-color" value="#059669" style="width:44px;height:38px;border:1px solid var(--border);border-radius:8px;padding:2px;cursor:pointer;" />
-            <button type="submit" class="btn btn-accent btn-sm">+ Add Category</button>
-          </form>
+        <section class="panel">
+          <div class="panel-head-row">
+            <form id="cat-form" style="display:flex;gap:8px;flex:1;flex-wrap:wrap;align-items:center;">
+              <input type="text" id="new-cat-name" required placeholder="Category name (e.g. Permit, Visa)" class="search-input" style="flex:1;min-width:200px;max-width:340px;" />
+              <input type="color" id="new-cat-color" value="#059669" style="width:42px;height:36px;border:1px solid var(--border);border-radius:8px;padding:2px;cursor:pointer;" />
+              <button type="submit" class="btn btn-accent btn-sm">+ Add Category</button>
+            </form>
+          </div>
+          <div class="simple-head-row">
+            <div>#</div><div>Category</div><div>Docs</div><div style="text-align:right;">Actions</div>
+          </div>
           <div id="categories-list"></div>
-        </div>
+        </section>
       </main>
 
       <!-- BRANCHES VIEW (SEPARATE) -->
       <main class="content hidden" id="view-branches">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Branches &amp; Departments</h1>
-            <p class="page-sub">Separate record of offices, warehouses, and departments.</p>
+            <h1 class="page-title">Branches</h1>
+            
           </div>
         </div>
-        <div class="card" style="max-width:680px;">
-          <form id="branch-form" style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;">
-            <input type="text" id="new-branch-name" required placeholder="e.g. Warehouse B, HR Dept" class="search-input" style="flex:1;min-width:180px;" />
-            <input type="text" id="new-branch-loc" placeholder="City / Location" class="search-input" style="width:160px;min-width:120px;" />
-            <button type="submit" class="btn btn-primary btn-sm">+ Add Branch</button>
-          </form>
+        <section class="panel">
+          <div class="panel-head-row">
+            <form id="branch-form" style="display:flex;gap:8px;flex:1;flex-wrap:wrap;align-items:center;">
+              <input type="text" id="new-branch-name" required placeholder="Branch / Dept name" class="search-input" style="flex:1;min-width:200px;max-width:300px;" />
+              <input type="text" id="new-branch-loc" placeholder="Location" class="search-input" style="width:180px;min-width:130px;" />
+              <button type="submit" class="btn btn-primary btn-sm">+ Add Branch</button>
+            </form>
+          </div>
+          <div class="simple-head-row">
+            <div>#</div><div>Branch &amp; Location</div><div>Docs</div><div style="text-align:right;">Actions</div>
+          </div>
           <div id="branches-list"></div>
-        </div>
+        </section>
       </main>
 
       <!-- COMPANY HOLIDAYS NOTICE BOARD VIEW -->
       <main class="content hidden" id="view-holidays">
         <div class="page-head">
           <div>
-            <h1 class="page-title">Company Holidays Notice Board</h1>
-            <p class="page-sub">Track extra holidays declared by your company (visible inside Staff/Vendor Portals too).</p>
+            <h1 class="page-title">Company Holidays</h1>
+            
           </div>
         </div>
         <div class="card" style="margin-bottom:18px;">
@@ -451,7 +476,12 @@
             <button type="submit" class="btn btn-accent">+ Post Holiday</button>
           </form>
         </div>
-        <section class="panel" id="holidays-list"></section>
+        <section class="panel">
+          <div class="holiday-head-row">
+            <div>#</div><div>Holiday</div><div>Dates</div><div>Length</div><div style="text-align:right;">Actions</div>
+          </div>
+          <div id="holidays-list"></div>
+        </section>
       </main>
 
       <!-- BUDGET FORECAST VIEW -->
@@ -459,18 +489,18 @@
         <div class="page-head">
           <div>
             <h1 class="page-title">Renewal Budget Calculator</h1>
-            <p class="page-sub">Simple cost totals — no spreadsheets required.</p>
+            
           </div>
         </div>
         <section class="kpi-grid">
-          <div class="kpi-card"><div class="kpi-label">This Month</div><div class="kpi-value" id="bud-30">$0</div><div class="kpi-foot">Due in ≤ 30 days</div></div>
-          <div class="kpi-card"><div class="kpi-label">Next 90 Days</div><div class="kpi-value" id="bud-90">$0</div><div class="kpi-foot">Quarterly forecast</div></div>
-          <div class="kpi-card"><div class="kpi-label">Full Year (365d)</div><div class="kpi-value c-green" id="bud-365">$0</div><div class="kpi-foot">Annual renewal spend</div></div>
-          <div class="kpi-card"><div class="kpi-label">Avg / Month</div><div class="kpi-value" id="bud-avg">$0</div><div class="kpi-foot">Yearly ÷ 12 months</div></div>
+          <div class="kpi-card"><div class="kpi-label">This Month</div><div class="kpi-value" id="bud-30">$0</div></div>
+          <div class="kpi-card"><div class="kpi-label">Next 90 Days</div><div class="kpi-value" id="bud-90">$0</div></div>
+          <div class="kpi-card"><div class="kpi-label">Full Year (365d)</div><div class="kpi-value c-green" id="bud-365">$0</div></div>
+          <div class="kpi-card"><div class="kpi-label">Avg / Month</div><div class="kpi-value" id="bud-avg">$0</div></div>
         </section>
         <div class="card">
           <h3>Spend Breakdown by Category</h3>
-          <p class="card-sub">Annualized renewal costs grouped by category.</p>
+          
           <div id="budget-breakdown"></div>
         </div>
       </main>
@@ -478,7 +508,7 @@
       <!-- AUDIT LOG VIEW -->
       <main class="content hidden" id="view-audit">
         <div class="page-head">
-          <div><h1 class="page-title">Audit Trail</h1><p class="page-sub">Timestamped record of every renewal, approval, and alert.</p></div>
+          <div><h1 class="page-title">Audit Trail</h1></div>
         </div>
         <section class="panel" id="audit-list"></section>
       </main>
@@ -486,7 +516,7 @@
       <!-- SETTINGS VIEW -->
       <main class="content hidden" id="view-settings">
         <div class="page-head">
-          <div><h1 class="page-title">Workspace Settings</h1><p class="page-sub">Alert rules, escalation, and plan usage.</p></div>
+          <div><h1 class="page-title">Workspace Settings</h1></div>
         </div>
         <div class="grid-2">
           <div class="card">

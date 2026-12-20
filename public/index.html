@@ -378,13 +378,15 @@
       <form id="item-form">
         <input type="hidden" id="item-id" />
         <input type="hidden" id="item-file-name" />
+        <input type="hidden" id="item-holder-name" />
+        <input type="hidden" id="item-holder-type" />
         <div class="field"><label>Document Title *</label><input type="text" id="item-title" required placeholder="e.g. Heavy Vehicle Safety Permit" /></div>
         <div class="field-row">
           <div class="field"><label>Category</label><select id="item-category"></select></div>
           <div class="field"><label>Branch / Dept</label><select id="item-branch"></select></div>
         </div>
         <div class="field-row">
-          <div class="field"><label>Staff / Vendor Link</label><select id="item-employee"><option value="">— None —</option></select></div>
+          <div class="field"><label>Staff / Vendor Link</label><select id="item-employee"><option value="">— None —</option></select><div id="ocr-holder-hint" class="hidden" style="font-size:11px;color:var(--accent);font-weight:600;margin-top:3px;"></div></div>
           <div class="field"><label>Entity / Vehicle Label</label><input type="text" id="item-entity" placeholder="e.g. Truck #12" /></div>
         </div>
         <div class="field-row-3">

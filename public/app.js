@@ -519,6 +519,25 @@
     return null;
   }
 
+  function detectHolderType(name, rawText = '') {
+    const n = `${name || ''}`.toLowerCase();
+    if (/(transport|logistics|llc|inc\.?|ltd\.?|pvt|corp|company|enterprises|traders|services|agency|motors|suppliers|group|studio|clinic|hospital|solutions|vendor|co\.)\b/.test(n)) {
+      return 'Vendor';
+    }
+    if (/(contractor|freelance|consultant|technician)/.test(rawText.toLowerCase())) {
+      return 'Contractor';
+    }
+    return 'Employee';
+  }
+
+  function fireBrowserPush(title, body) {
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification(title, { body });
+      }
+    } catch {}
+  }
+
   function parseSmartDocument(rawText) {
     const cleanedText = normalizeOcrNoise(rawText);
     const lines = cleanedText.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
@@ -641,6 +660,7 @@
       category,
       entity_name,
       holder_name,
+      holder_type: holder_name ? detectHolderType(holder_name, cleanedText) : 'Employee',
       ref_no,
       notice_date,
       expiry_date: expiryRes.best,
@@ -723,9 +743,24 @@
           $('item-owner-email').value = parsed.owner_email;
           filled.push('Owner Email');
         }
+        const hintEl = $('ocr-holder-hint');
         if (parsed.employee_id) {
           $('item-employee').value = parsed.employee_id;
+          $('item-holder-name').value = '';
+          $('item-holder-type').value = '';
+          if (hintEl) {
+            hintEl.textContent = `Matched existing Staff/Vendor record (no duplicate will be created).`;
+            hintEl.classList.remove('hidden');
+          }
           filled.push('Staff Linked');
+        } else if (parsed.holder_name) {
+          $('item-holder-name').value = parsed.holder_name;
+          $('item-holder-type').value = parsed.holder_type || 'Vendor';
+          if (hintEl) {
+            hintEl.textContent = `Detected ${parsed.holder_type}: "${parsed.holder_name}" — will auto-create on save (or link if exists).`;
+            hintEl.classList.remove('hidden');
+          }
+          filled.push(`${parsed.holder_type}: ${parsed.holder_name}`);
         }
         if (parsed.notes && !$('item-notes').value.trim()) {
           $('item-notes').value = parsed.notes;
@@ -1241,6 +1276,9 @@
     $('item-form').reset();
     $('item-id').value = item ? item.id : '';
     $('item-file-name').value = item?.file_name || '';
+    if ($('item-holder-name')) $('item-holder-name').value = '';
+    if ($('item-holder-type')) $('item-holder-type').value = '';
+    if ($('ocr-holder-hint')) $('ocr-holder-hint').classList.add('hidden');
     $('modal-title').textContent = item ? 'Edit Document' : 'Add Document';
     if (item) {
       $('item-title').value = item.title || '';
@@ -1753,12 +1791,31 @@
         owner_email: $('item-owner-email').value.trim(),
         notes: $('item-notes').value.trim(),
         custom_fields: collectCustomFields(),
+        holder_name: $('item-holder-name')?.value.trim() || '',
+        holder_type: $('item-holder-type')?.value || 'Vendor',
         file_name: $('item-file-name').value || null,
       };
       const btn = e.target.querySelector('button[type="submit"]');
       await withLoading(btn, 'Saving...', async () => {
         try {
+          let savedAlert = null;
+          let holderMsg = '';
           if (STATE.mode === 'demo') {
+            // Auto-link or auto-create holder in Demo mode
+            if (!payload.employee_id && payload.holder_name) {
+              const ex = STATE.employees.find((em) => em.name.toLowerCase() === payload.holder_name.toLowerCase());
+              if (ex) {
+                payload.employee_id = ex.id;
+                holderMsg = ` · Linked to ${ex.name}`;
+              } else if (STATE.employees.length < (STATE.user.employee_limit || 1)) {
+                const newId = Date.now() + 9;
+                STATE.employees.push({ id: newId, name: payload.holder_name, type: payload.holder_type || 'Vendor', role_title: payload.holder_type === 'Vendor' ? 'Auto-detected Vendor' : '', email: payload.owner_email || '', branch_name: payload.branch_name || '' });
+                payload.employee_id = newId;
+                holderMsg = ` · Auto-added ${payload.holder_type}: ${payload.holder_name}`;
+              } else {
+                holderMsg = ` · Staff limit reached (${payload.holder_name} not added)`;
+              }
+            }
             if (id) {
               const idx = STATE.items.findIndex((x) => Number(x.id) === Number(id));
               if (idx >= 0) STATE.items[idx] = { ...STATE.items[idx], ...payload, custom_fields_json: JSON.stringify(payload.custom_fields || []) };
@@ -1768,13 +1825,28 @@
               STATE.items.push({ id: Date.now(), checklist_json: '[]', custom_fields_json: JSON.stringify(payload.custom_fields || []), ...payload });
               addDemoAudit('ITEM_CREATED', payload.title);
             }
+            const left = daysLeft(payload.expiry_date);
+            if (left <= 30) {
+              const lbl = left < 0 ? `EXPIRED (${Math.abs(left)}d ago)` : left === 0 ? 'DUE TODAY — Expires Now!' : `Due in ${left} day(s)`;
+              savedAlert = { type: left <= 0 ? 'expired' : 'soon', title: `[${payload.deadline_type.toUpperCase()}] ${payload.title} — ${lbl}`, message: `${payload.entity_name || payload.category} · due ${payload.expiry_date}` };
+              STATE.notifications.unshift({ id: Date.now(), is_read: 0, created_at: new Date().toISOString(), ...savedAlert });
+            }
           } else {
-            if (id) await api(`/items/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-            else await api('/items', { method: 'POST', body: JSON.stringify(payload) });
+            const res = id
+              ? await api(`/items/${id}`, { method: 'PUT', body: JSON.stringify(payload) })
+              : await api('/items', { method: 'POST', body: JSON.stringify(payload) });
+            savedAlert = res.alert || null;
+            if (res.holder?.autoCreated) holderMsg = ` · Auto-added ${res.holder.holderType}: ${res.holder.holderName}`;
+            else if (res.holder?.limitReached) holderMsg = ` · Staff limit reached (${res.holder.holderName} skipped)`;
           }
           closeModal('item-modal');
           await refreshWorkspace();
-          toast(id ? 'Document updated' : 'Document added');
+          if (savedAlert) {
+            fireBrowserPush(savedAlert.title, savedAlert.message);
+            toast(`ALERT: ${savedAlert.title}${holderMsg}`, 5000);
+          } else {
+            toast(`${id ? 'Document updated' : 'Document added'}${holderMsg}`, 4000);
+          }
         } catch (err) { toast(err.message); }
       });
     });

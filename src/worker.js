@@ -92,6 +92,53 @@ async function seedCompanyDefaults(env, companyId) {
   await env.DB.batch(stmts);
 }
 
+
+async function resolveOrCreateHolder(env, auth, employeeIdRaw, holderNameRaw, holderTypeRaw, branchName, ownerEmail) {
+  let empId = employeeIdRaw ? parseInt(employeeIdRaw, 10) : null;
+  if (empId && !Number.isNaN(empId)) return { empId, autoCreated: false, holderName: null, holderType: null };
+
+  const holderName = String(holderNameRaw || '').trim();
+  if (!holderName) return { empId: null, autoCreated: false, holderName: null, holderType: null };
+
+  // Reuse existing person/vendor case-insensitively (never duplicate)
+  const existing = await env.DB.prepare(
+    `SELECT id, name, type FROM employees WHERE company_id = ? AND LOWER(name) = LOWER(?) LIMIT 1`
+  ).bind(auth.company_id, holderName).first();
+  if (existing) return { empId: existing.id, autoCreated: false, holderName: existing.name, holderType: existing.type };
+
+  // Auto-create within plan employee_limit
+  const cntRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM employees WHERE company_id = ?`).bind(auth.company_id).first();
+  if ((cntRow?.cnt || 0) < auth.employee_limit) {
+    const validTypes = ['Employee', 'Vendor', 'Contractor'];
+    const hType = validTypes.includes(holderTypeRaw) ? holderTypeRaw : 'Vendor';
+    const er = await env.DB.prepare(
+      `INSERT INTO employees (company_id, name, role_title, email, branch_name, type) VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(auth.company_id, holderName, hType === 'Vendor' ? 'Auto-detected Vendor' : '', String(ownerEmail || ''), String(branchName || ''), hType).run();
+    await logAudit(env, auth.company_id, null, auth.name, 'EMPLOYEE_AUTO_CREATED', `${holderName} (${hType}) via Smart OCR`);
+    return { empId: er.meta.last_row_id, autoCreated: true, holderName, holderType: hType };
+  }
+  return { empId: null, autoCreated: false, limitReached: true, holderName, holderType: holderTypeRaw };
+}
+
+async function maybeInstantNotify(env, companyId, itemId, title, category, entityName, branchName, expiryDate, deadlineType) {
+  const left = daysUntil(expiryDate);
+  if (left > 30) return null;
+  const tag = deadlineType === 'hard' ? '[HARD]' : '[SOFT]';
+  let type = 'soon';
+  let label = `Due in ${left} day(s)`;
+  if (left < 0) {
+    type = 'expired';
+    label = `EXPIRED (${Math.abs(left)}d ago)`;
+  } else if (left === 0) {
+    type = 'expired';
+    label = 'DUE TODAY — Expires Now!';
+  }
+  const nTitle = `${tag} ${title} — ${label}`;
+  const nMsg = `${entityName || category} (${branchName || 'Main'}) · due ${expiryDate}`;
+  await notify(env, companyId, itemId, type, nTitle, nMsg);
+  return { type, title: nTitle, message: nMsg };
+}
+
 async function sendEmail(env, to, subject, html) {
   if (!env.RESEND_API_KEY || !env.FROM_EMAIL || !to) return false;
   try {
@@ -169,7 +216,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '3.1.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '3.2.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -503,14 +550,18 @@ async function handleApi(request, env, path, segments) {
     const expiry = String(b.expiry_date || '').trim();
     if (!title || !isValidDate(expiry)) return err('Title and valid expiry date required.', 400);
 
+    const holderRes = await resolveOrCreateHolder(
+      env, auth, b.employee_id, b.holder_name, b.holder_type, b.branch_name, b.owner_email
+    );
+    const dtype = b.deadline_type === 'soft' ? 'soft' : 'hard';
     const res = await env.DB.prepare(
       `INSERT INTO items (company_id, title, category, branch_name, entity_name, employee_id, owner_email, notice_date, expiry_date, grace_date, deadline_type, renewal_cost, reminder_days, checklist_json, custom_fields_json, file_name, notes)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       auth.company_id, title, String(b.category || 'License'), String(b.branch_name || ''),
-      String(b.entity_name || ''), b.employee_id ? parseInt(b.employee_id, 10) : null,
+      String(b.entity_name || ''), holderRes.empId,
       String(b.owner_email || ''), isValidDate(b.notice_date) ? b.notice_date : null, expiry,
-      isValidDate(b.grace_date) ? b.grace_date : null, b.deadline_type === 'soft' ? 'soft' : 'hard',
+      isValidDate(b.grace_date) ? b.grace_date : null, dtype,
       Number(b.renewal_cost || 0), String(b.reminder_days || auth.reminder_days || '60,30,7,1'),
       JSON.stringify(Array.isArray(b.checklist) ? b.checklist : []),
       JSON.stringify(Array.isArray(b.custom_fields) ? b.custom_fields : []),
@@ -519,7 +570,11 @@ async function handleApi(request, env, path, segments) {
 
     const itemId = res.meta.last_row_id;
     await logAudit(env, auth.company_id, itemId, auth.name, 'ITEM_CREATED', `${title} (due ${expiry})`);
-    return json({ ok: true, id: itemId }, 201);
+    const alert = await maybeInstantNotify(
+      env, auth.company_id, itemId, title, String(b.category || 'License'),
+      String(b.entity_name || ''), String(b.branch_name || ''), expiry, dtype
+    );
+    return json({ ok: true, id: itemId, alert, holder: holderRes }, 201);
   }
 
   // Items Sub-routes
@@ -575,21 +630,31 @@ async function handleApi(request, env, path, segments) {
 
     if (method === 'PUT') {
       const b = await request.json();
+      const holderRes = await resolveOrCreateHolder(
+        env, auth, b.employee_id, b.holder_name, b.holder_type, b.branch_name, b.owner_email
+      );
+      const dtype = b.deadline_type === 'soft' ? 'soft' : 'hard';
+      const titleStr = String(b.title || '').trim();
+      const expStr = String(b.expiry_date || '');
       await env.DB.prepare(
         `UPDATE items SET title = ?, category = ?, branch_name = ?, entity_name = ?, employee_id = ?, owner_email = ?, notice_date = ?, expiry_date = ?, grace_date = ?, deadline_type = ?, renewal_cost = ?, reminder_days = ?, custom_fields_json = ?, file_name = COALESCE(?, file_name), notes = ?, last_reminder_stage = NULL, updated_at = datetime('now')
          WHERE id = ? AND company_id = ?`
       ).bind(
-        String(b.title || '').trim(), String(b.category || 'License'), String(b.branch_name || ''),
-        String(b.entity_name || ''), b.employee_id ? parseInt(b.employee_id, 10) : null,
+        titleStr, String(b.category || 'License'), String(b.branch_name || ''),
+        String(b.entity_name || ''), holderRes.empId,
         String(b.owner_email || ''), isValidDate(b.notice_date) ? b.notice_date : null,
-        String(b.expiry_date || ''), isValidDate(b.grace_date) ? b.grace_date : null,
-        b.deadline_type === 'soft' ? 'soft' : 'hard', Number(b.renewal_cost || 0),
+        expStr, isValidDate(b.grace_date) ? b.grace_date : null,
+        dtype, Number(b.renewal_cost || 0),
         String(b.reminder_days || auth.reminder_days || '60,30,7,1'),
         JSON.stringify(Array.isArray(b.custom_fields) ? b.custom_fields : []),
         b.file_name ? String(b.file_name) : null, String(b.notes || ''), itemId, auth.company_id
       ).run();
-      await logAudit(env, auth.company_id, itemId, auth.name, 'ITEM_UPDATED', `${b.title} -> ${b.expiry_date}`);
-      return json({ ok: true });
+      await logAudit(env, auth.company_id, itemId, auth.name, 'ITEM_UPDATED', `${titleStr} -> ${expStr}`);
+      const alert = await maybeInstantNotify(
+        env, auth.company_id, itemId, titleStr, String(b.category || 'License'),
+        String(b.entity_name || ''), String(b.branch_name || ''), expStr, dtype
+      );
+      return json({ ok: true, alert, holder: holderRes });
     }
 
     if (method === 'DELETE') {

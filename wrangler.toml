@@ -7,5 +7,10 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
 
+[[d1_databases]]
+binding = "DB"
+database_name = "renewping-db"
+database_id = "5323483a-54e7-4872-9ca1-6bf740a396e4"
+
 [triggers]
 crons = ["0 8 * * *"]

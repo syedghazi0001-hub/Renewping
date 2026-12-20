@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '5.1.0';
+  const APP_VERSION = '5.2.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -717,6 +717,78 @@
       custom_fields,
       notes: noteParts.join(' | '),
     };
+  }
+
+
+  async function hashFileQuick(file) {
+    try {
+      const buf = await file.arrayBuffer();
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch {
+      return `${file.name}:${file.size}:${file.lastModified}`;
+    }
+  }
+
+  async function runRenewOcr(file, statusEl, dateInput, costInput, fileNameInput, currentItem) {
+    if (!file || !currentItem) return;
+    statusEl.classList.remove('hidden', 'ok', 'warn');
+
+    // Strong duplicate check: exact file name OR stored SHA-256 hash
+    const fileHash = await hashFileQuick(file);
+    const savedHashes = JSON.parse(localStorage.getItem('rp_file_hashes') || '{}');
+    const prevHash = savedHashes[currentItem.id];
+    const sameName = currentItem.file_name && file.name.trim().toLowerCase() === String(currentItem.file_name).trim().toLowerCase();
+    const sameHash = prevHash && prevHash === fileHash;
+
+    if (sameName || sameHash) {
+      statusEl.classList.add('warn');
+      statusEl.style.background = 'var(--red-soft)';
+      statusEl.style.color = 'var(--red)';
+      statusEl.innerHTML = `<strong>Duplicate Old File Blocked!</strong> You uploaded the exact same file ("${esc(file.name)}") as before. Please upload the <strong>newly renewed</strong> certificate.`;
+      if (fileNameInput) fileNameInput.value = '';
+      playAlertTone(true);
+      return;
+    }
+
+    statusEl.style.background = '';
+    statusEl.style.color = '';
+    if (fileNameInput) fileNameInput.value = file.name;
+    if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+      statusEl.classList.add('warn');
+      statusEl.textContent = `PDF attached (${file.name}). Enter the new expiry date manually below.`;
+      return;
+    }
+
+    statusEl.textContent = 'Scanning renewed certificate with Smart OCR...';
+    try {
+      const canvas = await preprocessImageForOcr(file);
+      const Tesseract = await loadTesseract();
+      const { data } = await Tesseract.recognize(canvas, 'eng');
+      const parsed = parseSmartDocument(data?.text || '');
+
+      if (parsed.expiry_date) {
+        if (parsed.expiry_date <= currentItem.expiry_date) {
+          statusEl.classList.add('warn');
+          statusEl.style.background = 'var(--red-soft)';
+          statusEl.style.color = 'var(--red)';
+          statusEl.innerHTML = `<strong>Old / Same Expiry Detected (${esc(parsed.expiry_date)})!</strong> Current expiry is ${esc(currentItem.expiry_date)}. Please upload the newly renewed document.`;
+          playAlertTone(true);
+          return;
+        }
+        dateInput.value = parsed.expiry_date;
+        if (costInput && parsed.renewal_cost !== null) costInput.value = parsed.renewal_cost;
+        statusEl.classList.add('ok');
+        statusEl.innerHTML = `<strong>New renewal verified!</strong> OCR detected expiry <strong>${esc(parsed.expiry_date)}</strong>${parsed.renewal_cost !== null ? ` &amp; cost <strong>$${parsed.renewal_cost}</strong>` : ''}. Click submit to archive the old version.`;
+        dateInput.dataset.pendingHash = fileHash;
+      } else {
+        statusEl.classList.add('warn');
+        statusEl.textContent = 'Could not read expiry date clearly from photo. Please enter the new expiry date manually.';
+      }
+    } catch (err) {
+      statusEl.classList.add('warn');
+      statusEl.textContent = `OCR note: ${err.message}`;
+    }
   }
 
   async function handleOcrFile(file, statusEl, targetDateInput, targetTitleInput, targetFileInput, isFullForm = false) {
@@ -1501,6 +1573,8 @@
       </div>`;
 
     $('renew-new-date').value = todayIso(365);
+    $('renew-file-name').value = '';
+    if ($('renew-ocr-status')) { $('renew-ocr-status').classList.add('hidden'); $('renew-ocr-status').style.background = ''; $('renew-ocr-status').style.color = ''; }
     $('renew-new-cost').value = item.renewal_cost || 0;
     const cfs = parseCustomFields(item.custom_fields_json);
     $('detail-custom-fields').innerHTML = cfs.length
@@ -1676,7 +1750,7 @@
         const res = await fetch('/api/portal/submit-renewal', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${STATE.portalToken}` },
-          body: JSON.stringify({ item_id: $('pr-item-id').value, expiry_date: $('pr-expiry').value, notes: $('pr-notes').value }),
+          body: JSON.stringify({ item_id: $('pr-item-id').value, expiry_date: $('pr-expiry').value, notes: $('pr-notes').value, file_name: $('pr-file-name')?.value || '' }),
         }).then((r) => r.json());
         if (!res.ok) throw new Error(res.error || 'Submit failed.');
         closeModal('portal-renew-modal');
@@ -2015,6 +2089,8 @@
           $('pr-title').textContent = `Renew: ${it.title}`;
           $('pr-expiry').value = todayIso(365);
           $('pr-notes').value = '';
+          if ($('pr-file-name')) $('pr-file-name').value = '';
+          if ($('pr-ocr-status')) { $('pr-ocr-status').classList.add('hidden'); $('pr-ocr-status').style.background = ''; $('pr-ocr-status').style.color = ''; }
           openModal('portal-renew-modal');
         }
       }
@@ -2195,13 +2271,36 @@
       await saveChecklist(item, list);
     });
 
-    // Mark Renewed Form
+    // Renew Modal OCR dropzone (with duplicate file/date blocker)
+    const rDrop = $('renew-ocr-dropzone');
+    const rFile = $('renew-ocr-file');
+    rDrop?.addEventListener('click', () => rFile.click());
+    rFile?.addEventListener('change', (e) => {
+      const item = STATE.items.find((i) => Number(i.id) === Number(STATE.activeItemId));
+      if (e.target.files[0]) runRenewOcr(e.target.files[0], $('renew-ocr-status'), $('renew-new-date'), $('renew-new-cost'), $('renew-file-name'), item);
+    });
+
+    // Portal Renew Modal OCR dropzone (with duplicate file/date blocker)
+    const prDrop = $('pr-ocr-dropzone');
+    const prFile = $('pr-ocr-file');
+    prDrop?.addEventListener('click', () => prFile.click());
+    prFile?.addEventListener('change', (e) => {
+      const item = STATE.portalData?.items?.find((x) => Number(x.id) === Number($('pr-item-id').value));
+      if (e.target.files[0]) runRenewOcr(e.target.files[0], $('pr-ocr-status'), $('pr-expiry'), null, $('pr-file-name'), item);
+    });
+
+        // Mark Renewed Form
     $('renew-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const item = STATE.items.find((i) => Number(i.id) === Number(STATE.activeItemId));
       if (!item) return;
       const newDate = $('renew-new-date').value;
       const newCost = Number($('renew-new-cost').value || 0);
+      const fileName = $('renew-file-name')?.value || null;
+      if (newDate <= item.expiry_date) {
+        playAlertTone(true);
+        return toast(`Error: New date (${newDate}) must be newer than current expiry (${item.expiry_date}).`, 4500);
+      }
       const btn = e.target.querySelector('button[type="submit"]');
       await withLoading(btn, 'Renewing...', async () => {
         try {
@@ -2210,9 +2309,16 @@
             STATE.demoHistory[item.id].unshift({ old_expiry_date: item.expiry_date, new_expiry_date: newDate, renewal_cost: newCost, changed_by: STATE.user.name, notes: 'Marked as renewed', created_at: new Date().toISOString() });
             item.expiry_date = newDate;
             item.renewal_cost = newCost;
+            if (fileName) item.file_name = fileName;
             addDemoAudit('ITEM_RENEWED', `${item.title} -> ${newDate}`);
           } else {
-            await api(`/items/${item.id}/renew`, { method: 'POST', body: JSON.stringify({ new_expiry_date: newDate, renewal_cost: newCost }) });
+            await api(`/items/${item.id}/renew`, { method: 'POST', body: JSON.stringify({ new_expiry_date: newDate, renewal_cost: newCost, file_name: fileName }) });
+          }
+          if ($('renew-new-date').dataset.pendingHash) {
+            const hashes = JSON.parse(localStorage.getItem('rp_file_hashes') || '{}');
+            hashes[item.id] = $('renew-new-date').dataset.pendingHash;
+            localStorage.setItem('rp_file_hashes', JSON.stringify(hashes));
+            delete $('renew-new-date').dataset.pendingHash;
           }
           await refreshWorkspace();
           openDetailModal(item.id);

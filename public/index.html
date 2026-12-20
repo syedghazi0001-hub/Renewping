@@ -513,7 +513,7 @@
     </div>
   </div>
 
-  <!-- ── ITEM DETAIL (CHECKLIST + MARK RENEWED + HISTORY) ── -->
+  <!-- ── ITEM DETAIL (CHECKLIST + SMART OCR RENEW + HISTORY) ── -->
   <div id="detail-modal" class="modal-backdrop hidden">
     <div class="modal">
       <div class="modal-head">
@@ -521,24 +521,40 @@
         <button class="btn-icon" data-close="detail-modal">✕</button>
       </div>
       <div id="detail-summary" style="margin-bottom:14px;"></div>
-
       <div id="detail-custom-fields" style="margin-bottom:14px;"></div>
-      <h4 style="font-size:13px;font-weight:700;margin-bottom:6px;">Renewal Checklist</h4>
-      <div id="detail-checklist" style="margin-bottom:14px;"></div>
-      <div style="display:flex;gap:6px;margin-bottom:18px;">
-        <input type="text" id="new-check-step" class="search-input" style="flex:1;min-width:0;" placeholder="Add step (e.g. Pay renewal fee)" />
-        <button type="button" class="btn btn-secondary btn-sm" id="add-check-btn">Add Step</button>
+
+      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px;">
+        <h4 style="font-size:13.5px;font-weight:700;margin-bottom:2px;">1. Renewal To-Do Steps (Optional)</h4>
+        <p style="font-size:12px;color:var(--muted);margin-bottom:10px;">Break down what must be done before renewing (e.g. Inspection, Pay Fee, Collect Stamp). Tick each box once done.</p>
+        <div id="detail-checklist" style="margin-bottom:10px;"></div>
+        <div style="display:flex;gap:6px;">
+          <input type="text" id="new-check-step" class="search-input" style="flex:1;min-width:0;" placeholder="Add step (e.g. Pay govt fee)" />
+          <button type="button" class="btn btn-secondary btn-sm" id="add-check-btn">+ Add Step</button>
+        </div>
       </div>
 
-      <h4 style="font-size:13px;font-weight:700;margin-bottom:6px;">Mark as Renewed (Archives Old Version)</h4>
-      <form id="renew-form" style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-bottom:18px;">
-        <input type="date" id="renew-new-date" required class="search-input" style="min-width:0;" />
-        <input type="number" id="renew-new-cost" min="0" step="0.01" placeholder="Cost $" class="search-input" style="min-width:0;" />
-        <button type="submit" class="btn btn-accent btn-sm">Renew</button>
-      </form>
+      <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:14px;margin-bottom:14px;">
+        <h4 style="font-size:13.5px;font-weight:700;color:#065f46;margin-bottom:2px;">2. Renew This Document (OCR or Manual)</h4>
+        <p style="font-size:12px;color:#047857;margin-bottom:10px;">Upload the <strong>new</strong> certificate photo to auto-fill the new expiry date (blocks duplicate old files), or enter it manually. Your old expiry is saved below.</p>
+        <div class="dropzone" id="renew-ocr-dropzone" style="background:#fff;margin-bottom:8px;padding:12px;">
+          <strong>Drop New Renewed Certificate Photo</strong>
+          <span>Smart OCR + Duplicate Old-File Blocker ($0)</span>
+          <input type="file" id="renew-ocr-file" accept="image/*,.pdf" hidden />
+        </div>
+        <div id="renew-ocr-status" class="ocr-status hidden"></div>
+        <form id="renew-form" style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-top:8px;">
+          <input type="hidden" id="renew-file-name" />
+          <input type="hidden" id="renew-file-hash" />
+          <input type="date" id="renew-new-date" required class="search-input" style="min-width:0;background:#fff;" />
+          <input type="number" id="renew-new-cost" min="0" step="0.01" placeholder="Cost $" class="search-input" style="min-width:0;background:#fff;" />
+          <button type="submit" class="btn btn-accent btn-sm">Renew Now</button>
+        </form>
+      </div>
 
-      <h4 style="font-size:13px;font-weight:700;margin-bottom:6px;">Version History</h4>
-      <div id="detail-history" style="font-size:12.5px;color:var(--muted);"></div>
+      <div style="border:1px solid var(--border);border-radius:12px;padding:14px;">
+        <h4 style="font-size:13.5px;font-weight:700;margin-bottom:6px;">3. Version History (Old Renewals)</h4>
+        <div id="detail-history" style="font-size:12.5px;color:var(--muted);"></div>
+      </div>
     </div>
   </div>
 
@@ -648,8 +664,15 @@
         <div class="modal-title" id="pr-title">Submit Renewal</div>
         <button class="btn-icon" data-close="portal-renew-modal">✕</button>
       </div>
+      <div class="dropzone" id="pr-ocr-dropzone" style="padding:12px;margin-bottom:10px;">
+        <strong>Drop New Renewed Certificate Photo</strong>
+        <span>Auto-detects expiry &amp; blocks re-uploading old file</span>
+        <input type="file" id="pr-ocr-file" accept="image/*,.pdf" hidden />
+      </div>
+      <div id="pr-ocr-status" class="ocr-status hidden"></div>
       <form id="portal-renew-form">
         <input type="hidden" id="pr-item-id" />
+        <input type="hidden" id="pr-file-name" />
         <div class="field"><label>New Expiry Date *</label><input type="date" id="pr-expiry" required /></div>
         <div class="field"><label>Notes / Reference #</label><input type="text" id="pr-notes" placeholder="Receipt or policy #" /></div>
         <div class="modal-foot">

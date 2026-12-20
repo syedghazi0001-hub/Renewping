@@ -268,7 +268,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.1.0' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '5.2.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -446,8 +446,14 @@ async function handleApi(request, env, path, segments) {
     const itemId = parseInt(b.item_id, 10);
     const newExpiry = String(b.expiry_date || '').trim();
     if (!itemId || !isValidDate(newExpiry)) return err('Valid document and expiry date required.', 400);
-    const item = await env.DB.prepare(`SELECT id, title FROM items WHERE id = ? AND company_id = ? AND employee_id = ?`).bind(itemId, emp.company_id, emp.id).first();
+    const item = await env.DB.prepare(`SELECT id, title, expiry_date, file_name FROM items WHERE id = ? AND company_id = ? AND employee_id = ?`).bind(itemId, emp.company_id, emp.id).first();
     if (!item) return err('Document not assigned to you.', 404);
+    if (b.file_name && item.file_name && String(b.file_name).trim().toLowerCase() === String(item.file_name).trim().toLowerCase()) {
+      return err(`Same file detected ("${b.file_name}"). Please upload the NEW renewed document.`, 409);
+    }
+    if (newExpiry <= item.expiry_date) {
+      return err(`Same or older expiry date (${newExpiry}). Must be newer than current expiry (${item.expiry_date}).`, 409);
+    }
     await env.DB.prepare(
       `INSERT INTO approvals (company_id, item_id, submitted_by, new_expiry_date, file_name, notes, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')`
     ).bind(emp.company_id, item.id, `${emp.name} (Portal)`, newExpiry, b.file_name || null, String(b.notes || '')).run();
@@ -750,6 +756,12 @@ async function handleApi(request, env, path, segments) {
       const b = await request.json();
       const newExpiry = String(b.new_expiry_date || '').trim();
       if (!isValidDate(newExpiry)) return err('Valid new expiry date required.', 400);
+      if (b.file_name && existing.file_name && String(b.file_name).trim().toLowerCase() === String(existing.file_name).trim().toLowerCase()) {
+        return err(`Same file detected ("${b.file_name}"). Please upload the NEW renewed certificate.`, 409);
+      }
+      if (newExpiry <= existing.expiry_date) {
+        return err(`Same or older expiry date (${newExpiry}). New date must be after current expiry (${existing.expiry_date}).`, 409);
+      }
 
       await env.DB.batch([
         env.DB.prepare(

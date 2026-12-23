@@ -1,4 +1,4 @@
-const CACHE_NAME = 'renewping-v680';
+const CACHE_NAME = 'renewping-v681';
 const ASSETS = ['/', '/index.html', '/styles.css', '/app.js', '/manifest.json'];
 
 self.addEventListener('install', (event) => {

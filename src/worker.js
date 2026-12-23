@@ -464,7 +464,7 @@ async function handleApi(request, env, path, segments) {
   const method = request.method.toUpperCase();
 
   if (path === '/health' && method === 'GET') {
-    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.7.1' });
+    return json({ ok: true, mode: env.DB ? 'cloudflare-d1' : 'no-db', version: '6.8.0' });
   }
   if (!env.DB) return err('D1 database binding (DB) not attached.', 503);
 
@@ -479,7 +479,10 @@ async function handleApi(request, env, path, segments) {
       env: paddleEnv === 'production' ? 'production' : 'sandbox',
       clientToken,
       priceId,
+      vaultPriceId: (env.PADDLE_VAULT_PRICE_ID || '').trim(),
+      vaultEnabled: Boolean(env.R2 && (env.PADDLE_VAULT_PRICE_ID || '').trim()),
       priceUsd: 22,
+      vaultPriceUsd: 32,
       priceLabel: '$22/mo',
       freeDocLimit: 5,
       freeStaffLimit: 1
@@ -525,9 +528,12 @@ async function handleApi(request, env, path, segments) {
         eventType === 'subscription.activated' ||
         (eventType === 'subscription.updated' && (status === 'active' || status === 'trialing'))
       ) {
+        const vaultPid = (env.PADDLE_VAULT_PRICE_ID || '').trim();
+        const itemsArr = Array.isArray(data?.items) ? data.items : [];
+        const isVault = vaultPid && itemsArr.some(it => String(it?.price?.id || it?.price_id || '') === vaultPid);
         await env.DB.prepare(
-          "UPDATE companies SET plan = 'pro', item_limit = 9999, employee_limit = 999 WHERE id = ?"
-        ).bind(companyId).run();
+          "UPDATE companies SET plan = ?, item_limit = 9999, employee_limit = 999 WHERE id = ?"
+        ).bind(isVault ? 'vault' : 'pro', companyId).run();
       } else if (eventType === 'subscription.canceled') {
         await env.DB.prepare(
           "UPDATE companies SET plan = 'free', item_limit = 5, employee_limit = 1 WHERE id = ?"
@@ -537,6 +543,17 @@ async function handleApi(request, env, path, segments) {
     return json({ ok: true, received: eventType });
   }
 
+
+
+  if (path === '/billing/early-access' && method === 'POST') {
+    const auth = await requireAuth(request, env);
+    if (!auth) return err('Please sign in first.', 401);
+    const body = await readJson(request);
+    const plan = String(body.plan || 'vault').slice(0, 32);
+    await logAudit(env, auth.company_id, null, auth.email || auth.name, 'EARLY_ACCESS_REQUEST', `Requested ${plan} plan (5 GB Cloud Vault)`);
+    await notify(env, auth.company_id, null, 'info', 'Early Access Requested', `You are on the list for Pro + Vault ($32/mo · 5 GB Cloud Storage). We will activate it within 1 week of launch.`);
+    return json({ ok: true, message: 'Early access request saved! We will notify you on email.' });
+  }
 
   // ── AUTH ──
   if (path === '/auth/signup' && method === 'POST') {

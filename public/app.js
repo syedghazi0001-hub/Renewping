@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '6.7.1';
+  const APP_VERSION = '6.8.0';
   let lastVersionCheck = Date.now();
   const STATE = {
     mode: 'checking', // 'cloudflare-d1' | 'demo'
@@ -1025,8 +1025,8 @@
   function renderAll() {
     if (!STATE.user) return;
     $('topbar-company').textContent = STATE.user.company_name || 'RenewPing';
-    const isProSb = String(STATE.user.plan || 'free').toLowerCase() === 'pro';
-    $('sb-plan-info').textContent = isProSb ? `PRO · ${STATE.items.length} Docs · Unlimited` : `FREE · ${STATE.items.length}/${STATE.user.item_limit || 5} Docs · ${STATE.employees.length}/${STATE.user.employee_limit || 1} Slot`;
+    const planSb = String(STATE.user.plan || 'free').toLowerCase(); const isProSb = planSb === 'pro' || planSb === 'vault';
+    $('sb-plan-info').textContent = isProSb ? `${planSb.toUpperCase()} · ${STATE.items.length} Docs · Unlimited` : `FREE · ${STATE.items.length}/${STATE.user.item_limit || 5} Docs · ${STATE.employees.length}/${STATE.user.employee_limit || 1} Slot`;
     if ($('sb-upgrade-btn')) $('sb-upgrade-btn').classList.toggle('hidden', isProSb);
     if ($('settings-upgrade-btn')) $('settings-upgrade-btn').classList.toggle('hidden', isProSb);
     $('print-title').textContent = `${STATE.user.company_name} — Compliance Audit Report`;
@@ -1633,8 +1633,8 @@
     const limit = STATE.user.item_limit || 5;
     const used = STATE.items.length;
     const pct = Math.min(100, Math.round((used / limit) * 100));
-    const isProSet = String(STATE.user.plan || 'free').toLowerCase() === 'pro';
-    $('usage-text').textContent = isProSet ? 'PRO Plan · Unlimited Docs & Staff/Vendors' : `Free Plan · ${STATE.user.employee_limit || 1} Staff/Vendor · ${limit} Docs`;
+    const planSet = String(STATE.user.plan || 'free').toLowerCase(); const isProSet = planSet === 'pro' || planSet === 'vault';
+    $('usage-text').textContent = isProSet ? (planSet === 'vault' ? 'PRO + VAULT · Unlimited + 5 GB Storage' : 'PRO Plan · Unlimited Docs & Staff/Vendors') : `Free Plan · ${STATE.user.employee_limit || 1} Staff/Vendor · ${limit} Docs`;
     $('usage-fill').style.width = `${pct}%`;
     $('usage-count').textContent = `${used} / ${limit} items used`;
   }
@@ -3094,8 +3094,8 @@
   function getLocalizedPriceHint() {
     const tz = (Intl.DateTimeFormat().resolvedOptions().timeZone || '').toLowerCase();
     const lang = (navigator.language || '').toLowerCase();
-    if (tz.includes('karachi') || lang.endsWith('-pk')) return '~PKR 6,100 / month (billed as $22 USD) · Cancel anytime';
-    if (tz.includes('kolkata') || tz.includes('calcutta') || lang.endsWith('-in')) return '~INR 1,850 / month (auto-converted at checkout) · Cancel anytime';
+    if (tz.includes('karachi') || lang.endsWith('-pk')) return 'Pakistan estimate: Pro ~PKR 6,100/mo · Vault ~PKR 8,900/mo (billed in USD)';
+    if (tz.includes('kolkata') || tz.includes('calcutta') || lang.endsWith('-in')) return 'India estimate: Pro ~INR 1,850/mo · Vault ~INR 2,700/mo (auto-converted)';
     if (tz.includes('london') || lang.endsWith('-gb')) return 'GBP auto-converted at checkout (~£17.50) · Cancel anytime';
     if (tz.includes('europe/') || lang.startsWith('de') || lang.startsWith('fr') || lang.startsWith('es')) return 'EUR auto-converted at checkout (~€20.50) · Cancel anytime';
     return 'Global USD billing ($22/mo) · Local currency auto-detected at checkout';
@@ -3193,6 +3193,39 @@
   $('sb-upgrade-btn')?.addEventListener('click', () => openPaywallModal(''));
   $('settings-upgrade-btn')?.addEventListener('click', () => openPaywallModal(''));
   $('pw-checkout-btn')?.addEventListener('click', startPaddleCheckout);
+
+  async function handleVaultClick() {
+    const btn = $('pw-vault-btn');
+    const noteEl = $('pw-config-note');
+    if (btn) btn.classList.add('btn-loading');
+    try {
+      const cfg = await fetchBillingConfig();
+      if (cfg?.vaultEnabled && cfg?.vaultPriceId) {
+        const prev = cfg.priceId;
+        cfg.priceId = cfg.vaultPriceId;
+        await startPaddleCheckout();
+        cfg.priceId = prev;
+        return;
+      }
+      const res = await fetch('/api/billing/early-access', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: 'vault' })
+      });
+      const out = await res.json();
+      if (noteEl) {
+        noteEl.textContent = out?.ok ? 'Saved! You are on the Early Access list for Pro + Vault ($32/mo · 5 GB). We will email you when it goes live.' : (out?.error || 'Could not save request.');
+        noteEl.classList.remove('hidden');
+      }
+      if (out?.ok) toast('Early access request saved!');
+    } catch {
+      if (noteEl) { noteEl.textContent = 'Could not save request right now. Please try again.'; noteEl.classList.remove('hidden'); }
+    } finally {
+      if (btn) btn.classList.remove('btn-loading');
+    }
+  }
+  $('pw-vault-btn')?.addEventListener('click', handleVaultClick);
+
   $('paywall-modal')?.addEventListener('click', (e) => {
     if (e.target.id === 'paywall-modal') closeModal('paywall-modal');
   }); // pw-backdrop-close

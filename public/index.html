@@ -838,32 +838,63 @@
 
 
   <div id="paywall-modal" class="modal-backdrop hidden">
-    <div class="modal" style="max-width:460px;">
+    <div class="modal pw-modal-wide">
       <div class="modal-head">
-        <div class="modal-title" id="pw-title">Upgrade to RenewPing Pro</div>
+        <div class="modal-title" id="pw-title">Choose Your Plan</div>
         <button type="button" class="btn-icon" data-close="paywall-modal">&times;</button>
       </div>
       <div class="modal-body">
         <div class="pw-reason hidden" id="pw-reason"></div>
-        <div class="pw-price-box">
-          <div class="pw-price-row">
-            <span class="pw-amount">$22</span>
-            <span class="pw-per">/ month</span>
+        <div class="pw-local-hint" id="pw-local-hint" style="text-align:center;margin-bottom:14px;">Global USD billing · Cancel anytime</div>
+
+        <div class="pw-plans-grid">
+          <!-- FREE PLAN -->
+          <div class="pw-plan-card" id="pw-card-free">
+            <div class="pw-plan-name">Free</div>
+            <div class="pw-price-row"><span class="pw-amount">$0</span><span class="pw-per">/mo</span></div>
+            <ul class="pw-features">
+              <li>5 documents</li>
+              <li>1 staff / vendor slot</li>
+              <li>OCR scan &amp; reminders</li>
+              <li>CSV / PDF export</li>
+            </ul>
+            <button type="button" class="btn btn-secondary btn-sm" id="pw-free-btn" data-close="paywall-modal" style="width:100%;">Current / Stay Free</button>
           </div>
-          <div class="pw-local-hint" id="pw-local-hint">Global USD billing · Cancel anytime</div>
-          <div class="pw-methods">Card · Apple Pay · Google Pay · PayPal</div>
+
+          <!-- PRO PLAN -->
+          <div class="pw-plan-card pw-plan-featured" id="pw-card-pro">
+            <div class="pw-badge">Most Popular</div>
+            <div class="pw-plan-name">Pro</div>
+            <div class="pw-price-row"><span class="pw-amount">$22</span><span class="pw-per">/mo</span></div>
+            <ul class="pw-features">
+              <li>Unlimited documents</li>
+              <li>Unlimited staff &amp; vendors</li>
+              <li>OCR + Bulk CSV import</li>
+              <li>Auto alerts &amp; escalation</li>
+            </ul>
+            <button type="button" class="btn btn-primary" id="pw-checkout-btn" style="width:100%;">Upgrade to Pro</button>
+          </div>
+
+          <!-- PRO + VAULT PLAN -->
+          <div class="pw-plan-card" id="pw-card-vault">
+            <div class="pw-badge pw-badge-soon">Coming Soon</div>
+            <div class="pw-plan-name">Pro + Vault</div>
+            <div class="pw-price-row"><span class="pw-amount">$32</span><span class="pw-per">/mo</span></div>
+            <ul class="pw-features">
+              <li>Everything in Pro</li>
+              <li>5 GB Cloud file storage</li>
+              <li>Preview &amp; 1-click download</li>
+              <li>Ready within 1 week</li>
+            </ul>
+            <button type="button" class="btn btn-accent" id="pw-vault-btn" style="width:100%;">Request Early Access</button>
+          </div>
         </div>
-        <ul class="pw-features">
-          <li>Unlimited documents, licenses &amp; certificates</li>
-          <li>Unlimited staff &amp; vendor self-service portals</li>
-          <li>Smart OCR scanning &amp; bulk CSV import</li>
-          <li>Automated expiry alerts &amp; instant Pro unlock</li>
-        </ul>
+
+        <div class="pw-methods" style="text-align:center;margin-top:12px;">Card · Apple Pay · Google Pay · PayPal (via Paddle)</div>
         <div class="pw-note hidden" id="pw-config-note"></div>
       </div>
-      <div class="modal-foot" style="flex-direction:column;gap:8px;">
-        <button type="button" class="btn btn-primary" id="pw-checkout-btn" style="width:100%;padding:12px 16px;font-size:15px;">Upgrade Now — $22/mo</button>
-        <button type="button" class="btn btn-secondary" data-close="paywall-modal" style="width:100%;">Maybe Later</button>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary btn-sm" data-close="paywall-modal">Close</button>
       </div>
     </div>
   </div>
